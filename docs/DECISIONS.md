@@ -6509,3 +6509,83 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
 630. **The mutation check gains `cli:` mutants** (`cli:<path under apps/cli/src>` with `cli:<test name>`, run in
      `apps/cli`). The desktop's WSL backend depends on two CLI rules: the broken-pipe guard and the attach host
      check. They are mutated there against the CLI's own unit tests.
+
+## CLI: `octopus-diff open` (session, 2026-11-30; #115, part 1)
+
+631. **A new `open [path] [--scope <kind>] [--print]` command; `serve` and WS5 #8 are unchanged (question 1).**
+     With a live daemon, `serve` prints the tokenized root URL and exits 0, and its positional paths are ignored in
+     that branch (`apps/cli/src/commands/serve.ts`). The desktop supervisor relies on that attach path
+     (`serve --ready-fd 3 --exit-with-stdin --no-open`, `apps/desktop/src/backend.ts`), so overloading `serve` would
+     change behaviour another stream depends on. `open` reuses what `add` already uses: `connectToDaemon` and the
+     API client's `listProjects`/`addProject`. The private `openOrWarn` moved out of `serve.ts` into
+     `commands/open-or-warn.ts` unchanged; `serve` imports it from there.
+632. **No daemon: exit 1 with `add`'s hint, no auto-start (question 2; extends WS5 #9).** `open` calls
+     `connectToDaemon` unchanged, so a network error gives the same "no octopus-diff daemon is running at <url>.
+     Start one with `octopus-diff serve`" and an unverified daemon is refused the same way. The CLI has no
+     detach/daemonize helper (`serve` runs in the foreground until a signal), and a daemon started in the background
+     by `open` would become the one the desktop app later attaches to without owning it (DESKTOP.md). Reversible:
+     auto-start can come later behind a flag.
+633. **A daemon owned by the desktop app still gets the system browser; focusing the app's window is deferred
+     (question 3).** The CLI cannot tell that the app owns the daemon: `daemon.json` (`RuntimeInfo`) and
+     `HealthResponse` carry no owner, and there is no channel to the app: the `second-instance` handler drops argv,
+     the #113 bridge connects only the renderer and the main process (`DESKTOP_COMMANDS` is open-settings, refresh,
+     undo), and no URL protocol is registered. Building one means editing `apps/desktop` (WS6) and probably the
+     contracts, both out of this stream's scope. **Follow-up for WS6:** a way for a second app instance or the CLI to
+     hand the app a worktree id and scope (forwarding `second-instance` argv, or a registered protocol), plus an
+     owner marker the CLI can read to choose the app over the browser. Until then each `open` opens a browser tab,
+     a second authenticated client next to the app.
+634. **`open` registers an unknown repository, `--print` included (question 5).** The acceptance list requires it,
+     and it is what `add` does: `POST /api/projects` is idempotent, synchronous and never touches the repository.
+     It has one side effect: on a project the daemon already knows from a scan root it sets `scanRootId = null` and
+     clears that project's scan exclusions (`apps/daemon/src/core.ts:864-871`, `:889`), so the project becomes
+     explicit. To keep that from happening on every `open`, the CLI first reads `GET /api/projects` and POSTs only
+     when no **non-missing** row has the worktree's path (#635). A `registered: <name> <path>` line goes to stderr,
+     never stdout, so `--print`'s stdout stays exactly the link. The README says that `--print` may still write to
+     the registry. Whether the MCP server's tools may register is decided with question 4 in PR 2 (#115, part 2).
+635. **The worktree is found by its real path, never by recomputing its id ([contracts] #8).**
+     - **Root.** `resolveWorktreeRoot` expands `~`, takes `fs.promises.realpath` of the argument (the promises API,
+       which on macOS also fixes case and `/tmp` → `/private/tmp`, like git-core's `realpathOrSelf`), starts from the
+       parent directory when given a file, and walks up to the first directory whose `.git` is usable. "Usable"
+       mirrors git-core's `dotGitTarget` (`packages/git-core/src/context.ts:656-672`), which is not exported: `lstat`,
+       then `stat` when `.git` is a symlink; a directory, or a regular file (opened `O_NONBLOCK` and checked again on
+       the handle, read bounded to 4096 bytes) that starts with `gitdir: ` and has a non-empty single-line target
+       without NUL. A submodule's `.git` file is accepted, since the daemon registers a submodule as its own
+       repository. The root found is passed through `realpath` again. No `git` process runs.
+     - **What the daemon stores.** A *present* worktree's `path` is `fs.promises.realpath` of git's `worktree list`
+       record (`packages/git-core/src/discovery.ts:118-120`); a *missing* one keeps git's raw record. (The daemon's
+       `#resolveDirectory` realpaths only the POST input, so it is not the guarantee.) Paths are compared with `===`,
+       ignoring case only on win32. There is no Windows ↔ WSL path translation: run `open` on the side the daemon
+       runs on.
+     - **Missing rows never match.** A missing row can carry the same path, and so the same id
+       (`hashId(worktreePath)`, `discovery.ts:137`), as a real repository the daemon has not registered: a deleted
+       linked worktree replaced by another clone, or a forged admin record (SEC-07). The web keys rows by worktree id,
+       so the dead row would be opened instead. When the only rows with the root's path are missing, `open` treats the
+       worktree as unknown and POSTs; it then needs a non-missing row in the answer. `open.test.ts` covers this case.
+     - A real-daemon test (`integration.test.ts`, the daemon started in-process with isolated git config) runs
+       `open --print` from a main worktree's subdirectory and on a linked worktree made with `git worktree add`, from
+       unresolved temp paths (on macOS `/var/folders/…`, which the daemon stores as `/private/var/…`), and checks the
+       printed ids against the daemon's own rows.
+636. **Token handling and the link's shape.** The link is `<daemon url>/?worktree=<id>&scope=<kind>`, the
+     query #459 already reads (built with `URLSearchParams`; `branch` adds `working=1`, the picker's "All on
+     branch"). `review` is the default; `commit` is a usage error (exit 2), since the web drops a commit scope without a
+     sha. The token is added as `#token=` only for the launcher (`withAuthFragment`), which receives it through the
+     0600 launcher file of WS5 #12, never argv. `--print` and the `opening … at <url>` line use the token-free form.
+     `open` does not use `openOrWarn`: the opener's own error can contain the full URL (`refusing to open a
+     non-http(s) URL: <url>`), so `open` catches it and prints only ``warning: could not open a browser; open <link>
+     in a browser signed in to this daemon (`octopus-diff status --open` signs one in)``, then exits 0. Tests assert
+     the fake token is absent from stdout and stderr in every case, including an opener that throws the tokenized
+     URL. A token-free link needs a browser already signed in at that exact origin (README: `status --open`).
+     `--help` is handled before `--scope` is validated, so `open --scope commit --help` prints the help.
+637. **The wait after registering is bounded.** The web replaces an unknown `?worktree=` on its first projects
+     response (`apps/web/src/App.tsx`, `useLanding`), so the browser must not open before the daemon lists the
+     worktree. `POST /api/projects` resolves the worktrees synchronously, so `locateWorktree` first matches the POST
+     answer. Only when that has no row does it poll `GET /api/projects` every 250 ms
+     (`OPEN_DISCOVERY_POLL_MS`), stopping at 5 s by `deps.now()` (`OPEN_DISCOVERY_TIMEOUT_MS`) or after 20 polls
+     (`OPEN_DISCOVERY_MAX_POLLS`), whichever comes first; then exit 1 with "registered <name> but the daemon does not
+     list <root> as a worktree". The poll cap keeps a frozen clock (tests) from looping forever. Each GET can itself
+     wait up to about 5 s for first summaries and reviews (`core.ts:773-781`), so the worst case is longer than 5 s;
+     the deadline is checked after each GET. `CliDeps` gains `sleep(ms)` (default `node:timers/promises`), and the
+     test deps resolve it at once.
+
+Question 4 (where the MCP server lives and how it speaks JSON-RPC) and the MCP server's registration policy are decided
+in PR 2 (#115, part 2), from #638 on.

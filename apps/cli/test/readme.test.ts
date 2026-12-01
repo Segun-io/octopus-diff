@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { helpText } from '../src/cli.js';
 import { parseConfig } from '../src/config.js';
+import { OPEN_SCOPES } from '../src/urls.js';
 
 const readmePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../README.md');
 
@@ -16,9 +17,19 @@ describe('README stays accurate', () => {
     expect(() => parseConfig(JSON.parse(json), '/c/config.json', '/h')).not.toThrow();
   });
 
-  it('documents every serve option that the CLI accepts', async () => {
+  it.each(['serve', 'open'])('documents every %s option that the CLI accepts', async (command) => {
     const readme = await readFile(readmePath, 'utf8');
-    const options = [...(helpText('serve') ?? '').matchAll(/--([a-z-]+)/g)].map((m) => m[1]);
+    const help = helpText(command);
+    expect(help).toBeDefined();
+    const options = [...(help ?? '').matchAll(/--([a-z-]+)/g)].map((m) => m[1]);
     for (const option of new Set(options)) expect(readme).toContain(`--${option}`);
+  });
+
+  it('lists every open scope in the commands table', async () => {
+    const readme = await readFile(readmePath, 'utf8');
+    const row = readme.split('\n').find((line) => line.startsWith('| `open [path]` |'));
+    expect(row).toBeDefined();
+    for (const scope of OPEN_SCOPES) expect(row).toContain(scope);
+    expect(row).not.toContain('commit');
   });
 });

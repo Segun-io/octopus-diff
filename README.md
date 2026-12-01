@@ -78,6 +78,7 @@ octopus-diff serve --open           # … and open it in your browser
 octopus-diff serve ~/code/app ~/code/lib --scan ~/work --depth 2
 octopus-diff add ~/code/other       # register a repository with the running daemon
 octopus-diff add --scan ~/agents    # add a scan root (discovers repositories below it)
+octopus-diff open .                 # open this worktree's review in the browser
 octopus-diff status                 # is it running? prints the URL again
 octopus-diff doctor                 # check git, Node, inotify limits, WSL, paths, port, web assets
 octopus-diff token --rotate         # replace the access token (then restart the daemon)
@@ -205,6 +206,7 @@ Settings → Folders → **Start browsing in** sets where the picker opens (defa
 |---|---|
 | `serve [path…]` | `-p, --port <n>` (default 7428, `0` = any free port) · `--host <addr>` (default `127.0.0.1`) · `--allow-non-loopback` · `--allowed-host <name>`… · `-o, --open` / `--no-open` · `-s, --scan <dir>`… · `-d, --depth <n>` · `--watch` / `--no-watch` · `--poll` · `--web-root <dir>` · `--ready-fd <n>` · `--ready-stdout <nonce>` · `--exit-with-stdin` (for supervisors such as a desktop shell: one JSON ready line on fd `n`, or framed on stdout for `wsl.exe`; shut down when stdin ends) |
 | `add <path…>` | `-s, --scan <dir>`… · `-d, --depth <n>` · `--url <url>` · `-p, --port <n>` · `--host <addr>` |
+| `open [path]` | `--scope review\|working\|staged\|unstaged\|branch` (default `review`) · `--print` · `--url <url>` · `-p, --port <n>` · `--host <addr>` |
 | `status` | `-o, --open` · `--json` · `--url <url>` · `-p, --port <n>` · `--host <addr>` |
 | `doctor` | `--json` · `-p, --port <n>` · `--host <addr>` · `--web-root <dir>` |
 | `config` | `--path` (print the config file path) · `--schema` (print its JSON Schema) |
@@ -219,6 +221,53 @@ running, port in use, a `doctor` check failed, …), `2` bad command line or inv
 they check that the daemon proves it holds the same token (see the security model); otherwise they
 refuse. If no daemon is running, `add` says so and exits 1; start one with `octopus-diff serve` (paths
 given to `serve` or listed in the config file are registered at startup).
+
+### Open a worktree's review from other tools
+
+`open` is the `code .` of octopus-diff: it takes you from a terminal, a script or an agent straight to
+one worktree's review.
+
+```sh
+octopus-diff open                   # the worktree that holds the current directory
+octopus-diff open ~/code/app/src    # any path inside a worktree, a linked worktree included
+octopus-diff open . --scope branch  # land on "All on branch" instead of the review
+octopus-diff open --print           # print the link instead of opening a browser
+```
+
+- **Finding the worktree.** `path` (default `.`) may be any file or directory inside a worktree. The
+  CLI walks up to the nearest `.git` (a directory, or the `gitdir:` file of a linked worktree or a
+  submodule), takes its real path, and looks that path up in the daemon's project list. It never runs
+  `git`. A bare repository, or a path outside any repository, is not a worktree.
+- **Unknown repositories are registered first**, exactly like `octopus-diff add`, and then opened; a
+  `registered: <name> <path>` line goes to stderr. This happens with `--print` too: `--print` opens
+  nothing, but it may still add the repository to the daemon's list. A worktree the daemon already
+  lists (also one in a repository found under a scan root) is opened as it is, without registering
+  anything.
+- **`--scope`** picks the view: `review` (the default), `working`, `staged`, `unstaged` or `branch`
+  ("All on branch"). `commit` is not accepted, since it needs a commit: open the worktree and pick one.
+- **The link carries no token.** `open` hands the browser `<daemon url>/?worktree=<id>&scope=<kind>`
+  with the token in the `#token=` fragment, through the same short-lived 0600 launcher file as
+  `serve --open`, so the token is never on a command line. `--print` prints the same link **without**
+  the token, so it is safe to show in a terminal, a log or an agent transcript. The flip side: a
+  printed link only works in a browser that is already signed in to that daemon at that exact
+  address (`127.0.0.1` and `localhost` are different origins); elsewhere the page says "Not
+  authorized". Run `octopus-diff status --open` once in that browser to sign it in.
+- **It needs a running daemon.** Without one, `open` exits 1 with the same hint as `add` (start one
+  with `octopus-diff serve`); it does not start a daemon itself. The daemon is found the same way as
+  for `add` and `status` (the state directory, `--url`, or `--host`/`--port`).
+- **The desktop app's daemon** is used like any other, but for now `open` opens the system browser,
+  not the app's window. Each `open` opens a new browser tab.
+- **Exit codes:** `0` opened or printed (a browser that fails to open is only a warning); `1` not
+  inside a git worktree, the path does not exist, no daemon, or registration failed; `2` bad options.
+
+Some ways to use it:
+
+- **A shell alias**, such as `alias octopus='octopus-diff open'`, then `octopus .` in any worktree.
+- **A T3 Code project script** bound to a key: `octopus-diff open "$T3CODE_WORKTREE_PATH"`.
+- **A herdr watcher**: a script on `hc events` that runs `octopus-diff open --print <worktree>` when
+  an agent's turn ends and shows the link next to that agent.
+- **Any other script or agent**: `url=$(octopus-diff open --print "$dir")` gives a link you can paste,
+  log or put in a notification without exposing the token.
 
 ### Configuration file
 
@@ -334,10 +383,10 @@ The daemon serves the contents of your repositories over HTTP, so it is locked d
   included), strips it from the address bar, and sends it as a bearer header. Old `?token=` links
   redirect to `#token=`. If a browser still has the cookie an older version set, the daemon expires it.
 - **The CLI checks the daemon before trusting it.** Another local user could start a fake server on
-  the daemon's port. `status`, `add` and `serve` (when a daemon is already running) first call
+  the daemon's port. `status`, `add`, `open` and `serve` (when a daemon is already running) first call
   `/api/health?challenge=<random>`; the daemon answers with an HMAC-SHA256 of the challenge keyed by
   the token. Only a daemon whose answer matches gets the token or has its URL printed or opened.
-- **The URL stays off command lines.** `--open` gives the browser opener a short-lived 0600 file in
+- **The URL stays off command lines.** `--open` (and `open`) gives the browser opener a short-lived 0600 file in
   the state directory that redirects to the URL (on WSL, PowerShell gets the URL on stdin), because
   other local users can read a process's command line. Openers and `doctor`'s `git` are resolved to
   absolute paths from the absolute `PATH` entries only, never from the current directory.
