@@ -1,5 +1,5 @@
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
-import { SCAN_DEPTH_MAX, ServeReadyNonceSchema } from '@octopus-diff/contracts';
+import { SCAN_DEPTH_MAX, ScopeKindSchema, ServeReadyNonceSchema } from '@octopus-diff/contracts';
 import { LogLevelSchema } from './config.js';
 import { UsageError } from './errors.js';
 import { isOpenScope, OPEN_SCOPES, type OpenScope } from './urls.js';
@@ -311,7 +311,8 @@ function parseAdd(args: readonly string[]): ParsedCommand {
 function openScope(values: Values): OpenScope {
   const raw = str(values, 'scope');
   if (raw === undefined) return 'review';
-  if (isOpenScope(raw)) return raw;
+  const kind = ScopeKindSchema.safeParse(raw);
+  if (kind.success && isOpenScope(kind.data)) return kind.data;
   const note = raw === 'commit' ? ' (commit needs a commit: open the worktree and pick it)' : '';
   throw new UsageError(`--scope must be one of ${OPEN_SCOPES.join(', ')}, got "${raw}"${note}`);
 }
