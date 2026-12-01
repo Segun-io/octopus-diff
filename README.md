@@ -248,8 +248,9 @@ octopus-diff open --print           # print the link instead of opening a browse
 - **`--scope`** picks the view: `review` (the default), `working`, `staged`, `unstaged` or `branch`
   ("All on branch"). `commit` is not accepted, since it needs a commit: open the worktree and pick one.
 - **The link carries no token.** `open` hands the browser `<daemon url>/?worktree=<id>&scope=<kind>`
-  with the token in the `#token=` fragment, through the same short-lived 0600 launcher file as
-  `serve --open`, so the token is never on a command line. `--print` prints the same link **without**
+  with the token in the `#token=` fragment, through the same private 0600 launcher file as
+  `serve --open`, so the token is never on a command line. `open` exits before that file's
+  one-minute cleanup, so it stays in the state directory until the next open removes it. `--print` prints the same link **without**
   the token, so it is safe to show in a terminal, a log or an agent transcript. The flip side: a
   printed link only works in a browser that is already signed in to that daemon at that exact
   address (`127.0.0.1` and `localhost` are different origins); elsewhere the page says "Not
@@ -316,7 +317,7 @@ bundled UI; omit it normally.
 | `~/.config/octopus-diff/config.json` | optional config file (`$XDG_CONFIG_HOME`) |
 | `~/.local/state/octopus-diff/token` | access token, mode 0600 (`$XDG_STATE_HOME`) |
 | `~/.local/state/octopus-diff/daemon.json` | address and pid of the running daemon (removed on exit) |
-| `~/.local/state/octopus-diff/open-*.html` | short-lived page `--open` hands to the browser opener (mode 0600, deleted after a minute) |
+| `~/.local/state/octopus-diff/open-*.html` | page `--open` and `open` hand to the browser opener (mode 0600, deleted after a minute, or by the next open when the command exited first) |
 | `~/.local/state/octopus-diff/` | project registry and review marks (SQLite) |
 
 ## Start at login (Linux, WSL2 with systemd)
@@ -388,9 +389,10 @@ The daemon serves the contents of your repositories over HTTP, so it is locked d
   the daemon's port. `status`, `add`, `open` and `serve` (when a daemon is already running) first call
   `/api/health?challenge=<random>`; the daemon answers with an HMAC-SHA256 of the challenge keyed by
   the token. Only a daemon whose answer matches gets the token or has its URL printed or opened.
-- **The URL stays off command lines.** `--open` (and `open`) gives the browser opener a short-lived 0600 file in
+- **The URL stays off command lines.** `--open` (and `open`) gives the browser opener a private 0600 file in
   the state directory that redirects to the URL (on WSL, PowerShell gets the URL on stdin), because
-  other local users can read a process's command line. Openers and `doctor`'s `git` are resolved to
+  other local users can read a process's command line. The file is deleted after a minute, or by the
+  next open when a one-shot command such as `open` or `status --open` exited first. Openers and `doctor`'s `git` are resolved to
   absolute paths from the absolute `PATH` entries only, never from the current directory.
 - **Rotating the token.** `octopus-diff token --rotate` writes a new token. A running daemon keeps
   the old one until it restarts: stop it and run `octopus-diff serve` again, then open the new URL.

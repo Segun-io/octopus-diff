@@ -108,8 +108,8 @@ The printed link has no token: it works in a browser that already opened this da
 URL at the same address; otherwise run \`${APP_NAME} status --open\` once first. Without --print
 the token reaches the browser through a private launcher file, never on a command line.
 
-Exit codes: 0 opened or printed, 1 not inside a git worktree, no daemon or registration failed,
-2 bad options.
+Exit codes: 0 opened or printed, 1 not inside a git worktree, the path does not exist, no daemon
+or registration failed, 2 bad options.
 
 ${GLOBAL_HELP}
 `,
