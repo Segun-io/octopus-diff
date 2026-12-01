@@ -23,6 +23,7 @@ import { oneLine } from '../terminal.js';
 import { lanAuthUrls } from '../urls.js';
 import { resolveWebRoot, webRootCandidates } from '../web-assets.js';
 import { authUrlFor, findRunningDaemon, probeHealth } from './daemon-client.js';
+import { openOrWarn } from './open-or-warn.js';
 
 export interface ServeHooks {
   /** Web root candidates (tests point these at temp dirs). */
@@ -370,19 +371,5 @@ function sendReady(target: Ready, ready: ServeReady): string | undefined {
     return `could not write ${what} to ${target.where}: ${errorMessage(error)}`;
   } finally {
     target.channel.close();
-  }
-}
-
-async function openOrWarn(
-  url: string,
-  isWsl: boolean,
-  deps: CliDeps,
-  err: (line: string) => void,
-  stateDir: string,
-): Promise<void> {
-  try {
-    await deps.openUrl(url, isWsl, stateDir);
-  } catch (error) {
-    err(`warning: ${errorMessage(error)}`);
   }
 }
