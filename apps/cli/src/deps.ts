@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { closeSync, fstatSync, readFileSync, writeSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   type ApiClient,
   type ApiClientOptions,
@@ -114,6 +115,7 @@ export interface CliDeps {
   /** `os.networkInterfaces()` (LAN URLs for wildcard binds). */
   networkInterfaces: () => NetworkInterfaces;
   now: () => Date;
+  sleep: (ms: number) => Promise<void>;
   /** Max time to wait for `handle.close()` before giving up (ms). */
   shutdownTimeoutMs: number;
   probeGitHelper: ProbeGitHelper;
@@ -353,6 +355,7 @@ export function defaultDeps(): CliDeps {
     probePort,
     networkInterfaces,
     now: () => new Date(),
+    sleep: (ms) => delay(ms),
     shutdownTimeoutMs: 10_000,
     probeGitHelper,
   };

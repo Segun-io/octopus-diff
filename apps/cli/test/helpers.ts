@@ -272,6 +272,7 @@ export function makeDeps(dirs: TempDirs, overrides: Partial<CliDeps> = {}): Test
     probePort: async () => 'free',
     networkInterfaces: () => ({}),
     now: () => new Date('2026-11-08T12:00:00.000Z'),
+    sleep: async () => {},
     shutdownTimeoutMs: 1_000,
     probeGitHelper: async () => ({
       state: 'on',
