@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import type { NetworkInterfaceInfo } from 'node:os';
-import { AUTH_FRAGMENT_PARAM } from '@octopus-diff/contracts';
+import { AUTH_FRAGMENT_PARAM, type ScopeKind } from '@octopus-diff/contracts';
 
 export type NetworkInterfaces = NodeJS.Dict<NetworkInterfaceInfo[]>;
 
@@ -10,6 +10,29 @@ export type NetworkInterfaces = NodeJS.Dict<NetworkInterfaceInfo[]>;
  */
 export function authUrlFor(baseUrl: string, token: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/#${AUTH_FRAGMENT_PARAM}=${encodeURIComponent(token)}`;
+}
+
+export const OPEN_SCOPES = [
+  'review',
+  'working',
+  'staged',
+  'unstaged',
+  'branch',
+] as const satisfies readonly ScopeKind[];
+export type OpenScope = (typeof OPEN_SCOPES)[number];
+
+export function isOpenScope(value: string): value is OpenScope {
+  return (OPEN_SCOPES as readonly string[]).includes(value);
+}
+
+export function worktreeUrlFor(baseUrl: string, worktreeId: string, scope: OpenScope): string {
+  const params = new URLSearchParams({ worktree: worktreeId, scope });
+  if (scope === 'branch') params.set('working', '1');
+  return `${baseUrl.replace(/\/+$/, '')}/?${params.toString()}`;
+}
+
+export function withAuthFragment(url: string, token: string): string {
+  return `${url}#${AUTH_FRAGMENT_PARAM}=${encodeURIComponent(token)}`;
 }
 
 function bare(host: string): string {
