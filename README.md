@@ -239,7 +239,8 @@ octopus-diff open --print           # print the link instead of opening a browse
   submodule), takes its real path, and looks that path up in the daemon's project list. It never runs
   `git`. A bare repository, or a path outside any repository, is not a worktree.
 - **Unknown repositories are registered first**, exactly like `octopus-diff add`, and then opened; a
-  `registered: <name> <path>` line goes to stderr. This happens with `--print` too: `--print` opens
+  `registered: <name> <path>` line goes to stderr. A new linked worktree of a repository the daemon
+  already knows is looked up the same way, without that line. This happens with `--print` too: `--print` opens
   nothing, but it may still add the repository to the daemon's list. A worktree the daemon already
   lists (also one in a repository found under a scan root) is opened as it is, without registering
   anything.

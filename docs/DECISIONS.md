@@ -6539,8 +6539,9 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
      It has one side effect: on a project the daemon already knows from a scan root it sets `scanRootId = null` and
      clears that project's scan exclusions (`apps/daemon/src/core.ts:864-871`, `:889`), so the project becomes
      explicit. To keep that from happening on every `open`, the CLI first reads `GET /api/projects` and POSTs only
-     when no **non-missing** row has the worktree's path (#635). A `registered: <name> <path>` line goes to stderr,
-     never stdout, so `--print`'s stdout stays exactly the link. The README says that `--print` may still write to
+     when no **non-missing** row has the worktree's path (#635). A `registered: <name> <path>` line goes to stderr
+     only when the POST answers `created: true` (a new linked worktree of a project the daemon already knows gets
+     `created: false` and no line), never stdout, so `--print`'s stdout stays exactly the link. The README says that `--print` may still write to
      the registry. Whether the MCP server's tools may register is decided with question 4 in PR 2 (#115, part 2).
 635. **The worktree is found by its real path, never by recomputing its id ([contracts] #8).**
      - **Root.** `resolveWorktreeRoot` expands `~`, takes `fs.promises.realpath` of the argument (the promises API,
@@ -6582,7 +6583,7 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
      answer. Only when that has no row does it poll `GET /api/projects` every 250 ms
      (`OPEN_DISCOVERY_POLL_MS`), stopping at 5 s by `deps.now()` (`OPEN_DISCOVERY_TIMEOUT_MS`) or after 20 polls
      (`OPEN_DISCOVERY_MAX_POLLS`), whichever comes first; then exit 1 with "registered <name> but the daemon does not
-     list <root> as a worktree". The poll cap keeps a frozen clock (tests) from looping forever. Each GET can itself
+     list <root> as a worktree" ("<name> is already registered but …" when the POST answered `created: false`). The poll cap keeps a frozen clock (tests) from looping forever. Each GET can itself
      wait up to about 5 s for first summaries and reviews (`core.ts:773-781`), so the worst case is longer than 5 s;
      the deadline is checked after each GET. `CliDeps` gains `sleep(ms)` (default `node:timers/promises`), and the
      test deps resolve it at once.

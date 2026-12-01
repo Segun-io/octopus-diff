@@ -167,18 +167,20 @@ export async function locateWorktree(
       );
     }
     const added = await client.addProject({ path: root });
+    const registered = added.created;
     const direct = findWorktree([added.project], root, deps.platform);
-    if (direct) return { ...direct, registered: true };
+    if (direct) return { ...direct, registered };
     const deadline = deps.now().getTime() + OPEN_DISCOVERY_TIMEOUT_MS;
     for (let poll = 0; poll < OPEN_DISCOVERY_MAX_POLLS; poll++) {
       await deps.sleep(OPEN_DISCOVERY_POLL_MS);
       const listed = await listMatch(client, root, deps.platform);
-      if (listed) return { ...listed, registered: true };
+      if (listed) return { ...listed, registered };
       if (deps.now().getTime() >= deadline) break;
     }
+    const name = oneLine(added.project.project.name);
     throw new CliError(
-      `registered ${oneLine(added.project.project.name)} but the daemon does not list ` +
-        `${oneLine(root)} as a worktree`,
+      `${registered ? `registered ${name}` : `${name} is already registered`} but the daemon ` +
+        `does not list ${oneLine(root)} as a worktree`,
     );
   } catch (error) {
     throw apiFailure(error);

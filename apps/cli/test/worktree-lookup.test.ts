@@ -321,6 +321,21 @@ describe('locateWorktree', () => {
     expect(deps.slept).toEqual([]);
   });
 
+  it('reports registered only when the POST created the project', async () => {
+    const fake = fakeDaemon({ lists: () => [], onAdd: () => ({ project: row, created: false }) });
+    const found = await locateWorktree(fake.client, root, clock(), { register: true });
+    expect(found.registered).toBe(false);
+    expect(found.item.worktree.id).toBe('fedcba9876543210');
+    expect(fake.posts).toEqual([root]);
+
+    const fresh = fakeDaemon({
+      lists: (call) => (call >= 2 ? [row] : []),
+      onAdd: () => ({ project: withWorktrees(root, []), created: true }),
+    });
+    const polled = await locateWorktree(fresh.client, root, clock(), { register: true });
+    expect(polled.registered).toBe(true);
+  });
+
   it('registers when the only listed match is a missing row', async () => {
     const stale = withWorktrees('/r/old', [{ id: 'fedcba9876543210', path: root, missing: true }]);
     const live = withWorktrees(
@@ -347,7 +362,7 @@ describe('locateWorktree', () => {
     });
     const deps = clock(OPEN_DISCOVERY_POLL_MS);
     const found = await locateWorktree(fake.client, root, deps, { register: true });
-    expect(found.registered).toBe(true);
+    expect(found.registered).toBe(false);
     expect(fake.gets).toBe(3);
     expect(deps.slept).toEqual([OPEN_DISCOVERY_POLL_MS, OPEN_DISCOVERY_POLL_MS]);
   });

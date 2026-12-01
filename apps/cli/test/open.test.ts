@@ -122,6 +122,31 @@ describe('open', () => {
     expectNoToken(deps);
   });
 
+  it('says nothing on stderr when the POST finds the project already registered', async () => {
+    const { deps, calls } = setup({
+      projects: () => [],
+      onAdd: () => ({ body: { project: registeredProject(), created: false } }),
+    });
+    expect(await run(['open', linked], deps)).toBe(0);
+    expect(calls('POST')).toHaveLength(1);
+    expect(deps.err.text).toBe('');
+    expect(deps.opened).toEqual([`${linkFor(LINKED_ID)}#token=${TOKEN}`]);
+    expectNoToken(deps);
+  });
+
+  it('names an already registered project when its new worktree never shows up', async () => {
+    const { deps } = setup({
+      projects: () => [],
+      onAdd: () => ({ body: { project: projectWith(repo, []), created: false } }),
+    });
+    expect(await run(['open', linked], deps)).toBe(1);
+    expect(deps.err.text).toContain(
+      `repo is already registered but the daemon does not list ${linked}`,
+    );
+    expect(deps.err.text).not.toContain('registered repo but');
+    expectNoToken(deps);
+  });
+
   it('registers when the only row for the path is a missing one', async () => {
     const stale = projectWith(
       path.join(dirs.root, 'old'),
