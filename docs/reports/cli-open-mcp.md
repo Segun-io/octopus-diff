@@ -12,17 +12,18 @@ no PR yet. DECISIONS #631-#637.
      daemon;
   2. connects with `connectToDaemon`, unchanged, so a missing or unverified daemon fails like `add` (exit 1);
   3. finds the worktree by path in `GET /api/projects`; when no present row has that path it registers the
-     repository with `POST /api/projects` (stderr: `registered: <name> <path>`) and waits, bounded, until it is
-     listed;
+     repository with `POST /api/projects` (stderr: `registered: <name> <path>`, only when the answer says
+     `created: true`) and waits, bounded, until it is listed;
   4. builds `<daemon url>/?worktree=<id>&scope=<kind>`;
   5. with `--print`, writes exactly that link and a newline to stdout; otherwise prints `opening <name> · <branch>
      (<root>) at <link>` and hands the browser the link plus `#token=` through the 0600 launcher file. A browser that
      fails to open is a warning that never contains the token (exit 0).
 
-  Exit codes: 0 opened or printed; 1 not inside a git worktree, path missing, no daemon, unverified daemon,
-  registration or discovery failure; 2 usage error.
-- **Worktree lookup** (`apps/cli/src/worktree-lookup.ts`): `resolveWorktreeRoot`, `isGitEntry` (mirrors git-core's
-  `dotGitTarget`: symlinked `.git` followed, bounded `gitdir:` read), `samePath` (case-insensitive on win32 only),
+  Exit codes: 0 opened or printed; 1 not inside a git worktree, path missing, invalid `.git` file, no daemon,
+  unverified daemon, registration or discovery failure; 2 usage error.
+- **Worktree lookup** (`apps/cli/src/worktree-lookup.ts`): `resolveWorktreeRoot`, `gitEntryKind` (stops where git's
+  discovery stops: symlinked `.git` followed, a `.git` directory needs `HEAD` plus `commondir` or `objects/` and
+  `refs/` or the walk goes on, a `.git` file needs a valid `gitdir:` line within 4096 bytes or the walk fails), `samePath` (case-insensitive on win32 only),
   `findWorktree` (present rows only), `locateWorktree` (GET, then POST only when needed, then a poll bounded by 5 s of
   `deps.now()` and 20 polls). No `git` process.
 - **Links** (`apps/cli/src/urls.ts`): `OPEN_SCOPES` (`review`, `working`, `staged`, `unstaged`, `branch`; checked
@@ -32,7 +33,7 @@ no PR yet. DECISIONS #631-#637.
   at most one non-empty path, then `--scope`; `commit` gets an explanation), the usage row and `help open`.
 - **`openOrWarn`** moved unchanged from `serve.ts` to `apps/cli/src/commands/open-or-warn.ts`.
 - **`CliDeps.sleep`** (default `node:timers/promises` `setTimeout`; the test deps resolve at once).
-- **Tests**: `test/urls.test.ts` (9), `test/worktree-lookup.test.ts` (26), `test/open.test.ts` (24 with the
+- **Tests**: `test/urls.test.ts` (9), `test/worktree-lookup.test.ts` (28), `test/open.test.ts` (29 with the
   `it.each` rows), `open` cases in `test/args.test.ts`, one real-daemon case in `test/integration.test.ts`, and
   `test/readme.test.ts` now also checks every `help open` option and every scope against the README. Every `open`
   test asserts the fake token is absent from stdout and stderr, including one where the opener throws an error that
@@ -48,7 +49,20 @@ Commits (one-line Conventional Commits, no trailer, per the user's instructions)
 - `55c2d78 feat(cli): build token-free worktree deep links`
 - `08d0dfb feat(cli): resolve worktree roots and look them up by path`
 - `dae5520 feat(cli): add the open command`
-- `docs(cli): document the open command` (this report, README, DECISIONS, the README test)
+- `3714068 docs(cli): document the open command` (this report, README, DECISIONS, the README test)
+
+Review fixes (the verifiers' findings on the commits above):
+
+- `6c4ab15 fix(cli): report registered only when the daemon created the project`: `locateWorktree` returns
+  `registered: added.created`, so a new linked worktree of a project the daemon already knows no longer prints
+  `registered:`, and the give-up error says "<name> is already registered but …" in that case (DECISIONS #634, #637).
+- `0abdebe fix(cli): stop the worktree walk-up where git stops`: `isGitEntry` became `gitEntryKind`; an empty or
+  broken `.git` directory is skipped (it used to be taken as the root, so `open` POSTed it and the daemon registered
+  the enclosing repository), and a regular `.git` file without a valid `gitdir:` line, or larger than 4096 bytes, is an
+  error instead of a silent walk to the parent (DECISIONS #635, README).
+- `98e17ea docs(cli): fix open's exit codes and launcher lifetime`: `help open` lists "the path does not exist" among the
+  exit-1 causes, and the README no longer calls the launcher file short-lived for one-shot commands (`open`,
+  `status --open` exit before its one-minute timer; the next open removes it).
 
 ## Verification
 
@@ -66,6 +80,10 @@ macOS (Darwin 24.6.0), Node 26, pnpm 12.16.1. All commands from the worktree roo
 | Commit 5 | `pnpm lint` (whole repo + `credits:check`) | exit 0; "credits: up to date (156 shipped packages, 19 dev tools)"; 4 Biome warnings and 1 info, all in `apps/daemon/test` and `apps/web/test`, untouched here |
 | Commit 5 | `pnpm check` (199 s) | **exit 1**. Lint, `credits:check`, typecheck (every package) and build (every package, desktop included) passed; contracts 151, forge 101 (+5 skipped), web 551 passed. Then 4 timeouts under the parallel load, all in packages this PR does not touch: git-core `lanes`, `untracked-heavy`, `diff-from-summary` (2), and fixtures `merge-noise`, `readonly-proof` (2) ("Test timed out in 5000ms" / 20 s); the recursive run then stopped the other packages |
 | Commit 5, after `pnpm check` | each package alone: `pnpm --filter <pkg> test` | git-core 37 files, 534 passed, 23 skipped; fixtures 6 files, 58 passed, 1 skipped; **cli 17 files, 271 passed, 0 skipped** (with `dist/` built, the two built-bin integration cases run too); daemon 59 files, 608 passed, 6 skipped; desktop 27 files, 475 passed, 1 skipped; e2e (vitest) 5 files, 27 passed; `pnpm test:scripts` 34 passed |
+
+| Review fixes, each commit | `pnpm --filter octopus-diff lint` / `typecheck` / `test` | pass (52 files) / pass / 17 files; 274 passed (fix 1), then 277 passed (fix 2 and the docs commit), 0 skipped. The new tests failed before each fix (4 for fix 1, 5 for fix 2) |
+| After the review fixes | `pnpm --filter octopus-diff build`, then `vitest run test/integration.test.ts` | build pass; 4 passed (real daemon `open --print` from a subdirectory and a linked worktree, and the built-bin cases against the rebuilt `dist/`) |
+| After the review fixes | `pnpm lint` (whole repo + `credits:check`) | exit 0; 692 files, no fixes; "credits: up to date (156 shipped packages, 19 dev tools)"; the same 4 warnings and 1 info outside this PR |
 
 So `pnpm check` is not green on this machine in one run: the failing tests are timing-bound git-core and fixtures
 tests that pass when their package runs alone, and no file they test changed here. It must be green (or the
@@ -105,6 +123,13 @@ passes.
 - The MCP server (part 2) is not in this PR.
 
 ## Notes for integration
+
+- The verifiers' `pnpm check` also went red on flakes outside this PR, which is not allowed to touch them:
+  forge `test/details.test.ts:487` ("retries with the basic variants on unknown fields") times out at 5000 ms under
+  the parallel run (passes alone, 101 passed / 5 skipped), and git-core `test/untracked-heavy.test.ts:745` failed
+  once in a serial run (numstats 2 expected, 1 received; passes alone). Suggested fixes for their owners: a per-test
+  timeout (for example 15 s) or a higher `testTimeout` in `packages/forge/vitest.config.ts`, and a look at the
+  load sensitivity of the git-core case (WS1).
 
 - Merge order: PR 1 first, then rebase PR 2 (`feat/cli-mcp-server`) onto `main`. Neither touches contracts, daemon,
   web, desktop, `package.json` or the lockfile.
