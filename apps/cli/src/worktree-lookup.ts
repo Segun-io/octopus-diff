@@ -22,6 +22,7 @@ export const OPEN_DISCOVERY_MAX_POLLS = 20;
 const GITDIR_PREFIX = 'gitdir: ';
 
 export type WorktreeRootResult = { root: string } | { error: string };
+export type GitEntryKind = 'worktree' | 'none' | 'invalid-gitfile';
 
 export interface WorktreeMatch {
   project: Project;
@@ -49,8 +50,9 @@ async function readGitfileHead(file: string): Promise<string | null> {
   }
   try {
     if (!(await handle.stat()).isFile()) return null;
-    const buffer = Buffer.alloc(GITFILE_MAX_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, GITFILE_MAX_BYTES, 0);
+    const buffer = Buffer.alloc(GITFILE_MAX_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, GITFILE_MAX_BYTES + 1, 0);
+    if (bytesRead > GITFILE_MAX_BYTES) return null;
     return buffer.subarray(0, bytesRead).toString('utf8');
   } catch {
     return null;
@@ -65,19 +67,37 @@ function hasGitdirLine(text: string): boolean {
   return target.length > 0 && !target.includes('\n') && !target.includes('\u0000');
 }
 
-export async function isGitEntry(dir: string): Promise<boolean> {
+async function hasEntry(file: string, kind: 'file' | 'directory'): Promise<boolean> {
+  try {
+    const info = await stat(file);
+    return kind === 'file' ? info.isFile() : info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function looksLikeGitDir(gitDir: string): Promise<boolean> {
+  if (!(await hasEntry(path.join(gitDir, 'HEAD'), 'file'))) return false;
+  if (await hasEntry(path.join(gitDir, 'commondir'), 'file')) return true;
+  return (
+    (await hasEntry(path.join(gitDir, 'objects'), 'directory')) &&
+    (await hasEntry(path.join(gitDir, 'refs'), 'directory'))
+  );
+}
+
+export async function gitEntryKind(dir: string): Promise<GitEntryKind> {
   const entry = path.join(dir, '.git');
   let info: Awaited<ReturnType<typeof lstat>>;
   try {
     info = await lstat(entry);
     if (info.isSymbolicLink()) info = await stat(entry);
   } catch {
-    return false;
+    return 'none';
   }
-  if (info.isDirectory()) return true;
-  if (!info.isFile()) return false;
+  if (info.isDirectory()) return (await looksLikeGitDir(entry)) ? 'worktree' : 'none';
+  if (!info.isFile()) return 'none';
   const text = await readGitfileHead(entry);
-  return text !== null && hasGitdirLine(text);
+  return text !== null && hasGitdirLine(text) ? 'worktree' : 'invalid-gitfile';
 }
 
 export async function resolveWorktreeRoot(
@@ -104,7 +124,11 @@ export async function resolveWorktreeRoot(
     return { error: `${show}: cannot be read (${errnoCode(error) ?? 'unknown error'})` };
   }
   for (;;) {
-    if (await isGitEntry(dir)) {
+    const kind = await gitEntryKind(dir);
+    if (kind === 'invalid-gitfile') {
+      return { error: `${oneLine(tildify(path.join(dir, '.git'), home))} is not a valid gitfile` };
+    }
+    if (kind === 'worktree') {
       try {
         return { root: await realpath(dir) };
       } catch {

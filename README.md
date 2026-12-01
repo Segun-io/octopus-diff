@@ -235,8 +235,9 @@ octopus-diff open --print           # print the link instead of opening a browse
 ```
 
 - **Finding the worktree.** `path` (default `.`) may be any file or directory inside a worktree. The
-  CLI walks up to the nearest `.git` (a directory, or the `gitdir:` file of a linked worktree or a
-  submodule), takes its real path, and looks that path up in the daemon's project list. It never runs
+  CLI walks up to the nearest `.git`, as git does: a git directory (an empty or broken `.git`
+  directory is skipped), or the `gitdir:` file of a linked worktree or a submodule (a `.git` file
+  without a valid `gitdir:` line is an error, exit 1). It takes the real path, and looks that path up in the daemon's project list. It never runs
   `git`. A bare repository, or a path outside any repository, is not a worktree.
 - **Unknown repositories are registered first**, exactly like `octopus-diff add`, and then opened; a
   `registered: <name> <path>` line goes to stderr. A new linked worktree of a repository the daemon

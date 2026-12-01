@@ -6546,11 +6546,17 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
 635. **The worktree is found by its real path, never by recomputing its id ([contracts] #8).**
      - **Root.** `resolveWorktreeRoot` expands `~`, takes `fs.promises.realpath` of the argument (the promises API,
        which on macOS also fixes case and `/tmp` → `/private/tmp`, like git-core's `realpathOrSelf`), starts from the
-       parent directory when given a file, and walks up to the first directory whose `.git` is usable. "Usable"
-       mirrors git-core's `dotGitTarget` (`packages/git-core/src/context.ts:656-672`), which is not exported: `lstat`,
-       then `stat` when `.git` is a symlink; a directory, or a regular file (opened `O_NONBLOCK` and checked again on
-       the handle, read bounded to 4096 bytes) that starts with `gitdir: ` and has a non-empty single-line target
-       without NUL. A submodule's `.git` file is accepted, since the daemon registers a submodule as its own
+       parent directory when given a file, and walks up to the first directory whose `.git` is usable, stopping
+       where git's discovery (`setup.c`) stops: `lstat`, then `stat` when `.git` is a symlink; a directory counts only
+       when it has a `HEAD` file and either a `commondir` file or `objects/` and `refs/` directories (git's
+       `is_git_directory`), and otherwise the walk goes on, like git's; a regular file (opened `O_NONBLOCK` and checked
+       again on the handle, at most 4096 bytes) must start with `gitdir: ` and have a non-empty single-line target
+       without NUL, and any other regular `.git` file (larger, unreadable, or without that line) ends the walk with
+       "<dir>/.git is not a valid gitfile", exit 1, where git fails with `invalid gitfile format`. An earlier draft
+       mirrored git-core's `dotGitTarget` (`packages/git-core/src/context.ts:656-672`), which accepts any `.git`
+       directory and skips a bad `.git` file; the review of #115 found that this made `open` POST, and so register, an
+       enclosing repository the user did not point at. A missing or non-regular `.git` (dangling symlink, FIFO) is
+       skipped, as in git. A submodule's `.git` file is accepted, since the daemon registers a submodule as its own
        repository. The root found is passed through `realpath` again. No `git` process runs.
      - **What the daemon stores.** A *present* worktree's `path` is `fs.promises.realpath` of git's `worktree list`
        record (`packages/git-core/src/discovery.ts:118-120`); a *missing* one keeps git's raw record. (The daemon's

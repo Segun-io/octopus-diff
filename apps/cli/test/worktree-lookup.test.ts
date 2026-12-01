@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CliError } from '../src/errors.js';
 import {
   findWorktree,
-  isGitEntry,
+  GITFILE_MAX_BYTES,
+  gitEntryKind,
   type LookupClient,
   type LookupDeps,
   locateWorktree,
@@ -33,9 +34,15 @@ afterEach(async () => {
   await dirs.cleanup();
 });
 
+async function makeGitDir(gitDir: string): Promise<void> {
+  await mkdir(path.join(gitDir, 'objects'), { recursive: true });
+  await mkdir(path.join(gitDir, 'refs'), { recursive: true });
+  await writeFile(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+}
+
 async function makeRepo(...segments: string[]): Promise<string> {
   const dir = path.join(base, ...segments);
-  await mkdir(path.join(dir, '.git', 'objects'), { recursive: true });
+  await makeGitDir(path.join(dir, '.git'));
   return dir;
 }
 
@@ -102,7 +109,7 @@ describe('resolveWorktreeRoot', () => {
 
   it('follows a symlinked .git directory', async () => {
     const store = path.join(base, 'store', 'repo.git');
-    await mkdir(store, { recursive: true });
+    await makeGitDir(store);
     const work = path.join(base, 'work');
     await mkdir(path.join(work, 'sub'), { recursive: true });
     await makeRepo('outer');
@@ -125,8 +132,8 @@ describe('resolveWorktreeRoot', () => {
     expect(await rootOf(dangling)).toEqual({ root: outer });
   });
 
-  it('skips a .git file without a usable gitdir line', async () => {
-    const outer = await makeRepo('outer');
+  it('rejects a .git file without a usable gitdir line, as git does', async () => {
+    await makeRepo('outer');
     for (const [name, content] of [
       ['garbage', 'not a gitfile\n'],
       ['empty', ''],
@@ -136,22 +143,54 @@ describe('resolveWorktreeRoot', () => {
       ['no-space', 'gitdir:/a/b\n'],
     ] as const) {
       const dir = await makeLinked(content, 'outer', name);
-      expect(await isGitEntry(dir)).toBe(false);
-      expect(await rootOf(dir)).toEqual({ root: outer });
+      expect(await gitEntryKind(dir)).toBe('invalid-gitfile');
+      expect(await rootOf(path.join(dir))).toEqual({
+        error: `${path.join(dir, '.git')} is not a valid gitfile`,
+      });
     }
   });
 
-  it('decides from a bounded head of a .git file, as git-core does', async () => {
-    const outer = await makeRepo('outer');
-    const long = await makeLinked(`gitdir: ${'a'.repeat(100_000)}\n`, 'outer', 'long');
-    expect(await rootOf(long)).toEqual({ root: long });
+  it('rejects a .git file larger than the bounded head', async () => {
+    await makeRepo('outer');
+    const long = await makeLinked(`gitdir: ${'a'.repeat(100_000)}`, 'outer', 'long');
+    expect(await gitEntryKind(long)).toBe('invalid-gitfile');
     const junk = await makeLinked(`gitdir: a\n${'x'.repeat(100_000)}`, 'outer', 'junk');
-    expect(await rootOf(junk)).toEqual({ root: outer });
+    expect(await gitEntryKind(junk)).toBe('invalid-gitfile');
+    const fits = await makeLinked(
+      `gitdir: ${'a'.repeat(GITFILE_MAX_BYTES - 9)}\n`,
+      'outer',
+      'fits',
+    );
+    expect(await gitEntryKind(fits)).toBe('worktree');
+  });
+
+  it('skips a .git directory that is not a git dir, as git does', async () => {
+    const outer = await makeRepo('outer');
+    const empty = path.join(outer, 'empty');
+    await mkdir(path.join(empty, '.git'), { recursive: true });
+    expect(await gitEntryKind(empty)).toBe('none');
+    expect(await rootOf(empty)).toEqual({ root: outer });
+
+    const headOnly = path.join(outer, 'head-only');
+    await mkdir(path.join(headOnly, '.git', 'objects'), { recursive: true });
+    await writeFile(path.join(headOnly, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    expect(await rootOf(headOnly)).toEqual({ root: outer });
+
+    const noHead = path.join(outer, 'no-head');
+    await mkdir(path.join(noHead, '.git', 'objects'), { recursive: true });
+    await mkdir(path.join(noHead, '.git', 'refs'), { recursive: true });
+    expect(await rootOf(noHead)).toEqual({ root: outer });
+
+    const common = path.join(outer, 'common');
+    await mkdir(path.join(common, '.git'), { recursive: true });
+    await writeFile(path.join(common, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(path.join(common, '.git', 'commondir'), '../../outer/.git\n');
+    expect(await rootOf(common)).toEqual({ root: common });
   });
 
   it('expands ~ against the given home', async () => {
     const repo = path.join(await realpath(dirs.home), 'code', 'repo');
-    await mkdir(path.join(repo, '.git'), { recursive: true });
+    await makeGitDir(path.join(repo, '.git'));
     expect(await rootOf('~/code/repo')).toEqual({ root: repo });
   });
 

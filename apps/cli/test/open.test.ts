@@ -33,6 +33,9 @@ beforeEach(async () => {
   repo = path.join(cwd, 'repo');
   linked = path.join(cwd, 'feature');
   await mkdir(path.join(repo, '.git', 'worktrees', 'feature'), { recursive: true });
+  await mkdir(path.join(repo, '.git', 'objects'), { recursive: true });
+  await mkdir(path.join(repo, '.git', 'refs'), { recursive: true });
+  await writeFile(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
   await mkdir(path.join(repo, 'src', 'deep'), { recursive: true });
   await mkdir(path.join(linked, 'lib'), { recursive: true });
   await writeFile(
@@ -265,6 +268,27 @@ describe('open', () => {
     expect(await run(['open', outside], deps)).toBe(1);
     expect(deps.err.text).toContain('is not inside a git worktree');
     expect(api.requests).toEqual([]);
+  });
+
+  it('fails with exit 1 on an invalid .git file instead of opening the enclosing repository', async () => {
+    const broken = path.join(repo, 'broken');
+    await mkdir(broken);
+    await writeFile(path.join(broken, '.git'), 'not a gitfile\n');
+    const { api, deps } = setup({ projects: () => [registeredProject()] });
+    expect(await run(['open', broken], deps)).toBe(1);
+    expect(deps.err.text).toContain(`${path.join(broken, '.git')} is not a valid gitfile`);
+    expect(api.requests).toEqual([]);
+    expect(deps.opened).toEqual([]);
+  });
+
+  it('walks past a .git directory that is not a git dir without registering it', async () => {
+    const vendor = path.join(repo, 'vendor');
+    await mkdir(path.join(vendor, '.git'), { recursive: true });
+    const { deps, calls } = setup({ projects: () => [registeredProject()] });
+    expect(await run(['open', vendor], deps)).toBe(0);
+    expect(calls('POST')).toEqual([]);
+    expect(deps.opened).toEqual([`${linkFor(MAIN_ID)}#token=${TOKEN}`]);
+    expectNoToken(deps);
   });
 
   it('fails with exit 1 for a path that does not exist', async () => {
