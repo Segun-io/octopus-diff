@@ -7,7 +7,7 @@ import { detectWsl } from '../platform.js';
 import { loadContext } from '../settings.js';
 import { oneLine } from '../terminal.js';
 import { withAuthFragment, worktreeUrlFor } from '../urls.js';
-import { locateWorktree, resolveWorktreeRoot } from '../worktree-lookup.js';
+import { locateWorktree, resolveWorktreeRoot, worktreeCommonDir } from '../worktree-lookup.js';
 import { connectToDaemon } from './daemon-client.js';
 
 export async function runOpen(flags: OpenFlags, deps: CliDeps): Promise<number> {
@@ -20,10 +20,10 @@ export async function runOpen(flags: OpenFlags, deps: CliDeps): Promise<number> 
   if ('error' in resolved) throw new CliError(resolved.error);
   const { root } = resolved;
 
+  const commonDir = await worktreeCommonDir(root);
+
   const conn = await connectToDaemon(flags, loaded.config, paths.stateDir, deps);
-  const { project, item, registered } = await locateWorktree(conn.client, root, deps, {
-    register: true,
-  });
+  const { project, item, registered } = await locateWorktree(conn.client, root, deps, commonDir);
   if (registered) err(`registered: ${oneLine(project.name)} ${show(root)}`);
 
   const url = worktreeUrlFor(conn.baseUrl, item.worktree.id, flags.scope);

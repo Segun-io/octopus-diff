@@ -36,6 +36,7 @@ beforeEach(async () => {
   await mkdir(path.join(repo, '.git', 'objects'), { recursive: true });
   await mkdir(path.join(repo, '.git', 'refs'), { recursive: true });
   await writeFile(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  await writeFile(path.join(repo, '.git', 'worktrees', 'feature', 'commondir'), '../..\n');
   await mkdir(path.join(repo, 'src', 'deep'), { recursive: true });
   await mkdir(path.join(linked, 'lib'), { recursive: true });
   await writeFile(
@@ -163,6 +164,18 @@ describe('open', () => {
     expect(await run(['open', repo], deps)).toBe(0);
     expect(calls('POST')).toHaveLength(1);
     expect(deps.opened).toEqual([`${linkFor(MAIN_ID)}#token=${TOKEN}`]);
+    expectNoToken(deps);
+  });
+
+  it('does not register a new worktree of a scanned project, and says why', async () => {
+    const scanned = projectWith(repo, [worktreeItem(repo, { id: MAIN_ID, isMain: true })]);
+    const project = { ...scanned, project: { ...scanned.project, scanRootId: 'dddddddddddddddd' } };
+    const { deps, calls } = setup({ projects: () => [project] });
+    expect(await run(['open', linked], deps)).toBe(1);
+    expect(calls('POST')).toHaveLength(0);
+    expect(calls('GET')).toHaveLength(1 + OPEN_DISCOVERY_MAX_POLLS);
+    expect(deps.err.text).toContain('came from a folder scan, so open does not register it');
+    expect(deps.opened).toEqual([]);
     expectNoToken(deps);
   });
 

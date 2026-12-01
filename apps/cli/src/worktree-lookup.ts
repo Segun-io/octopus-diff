@@ -22,7 +22,7 @@ export const OPEN_DISCOVERY_MAX_POLLS = 20;
 const GITDIR_PREFIX = 'gitdir: ';
 
 export type WorktreeRootResult = { root: string } | { error: string };
-export type GitEntryKind = 'worktree' | 'none' | 'invalid-gitfile';
+export type GitEntryKind = 'worktree' | 'none' | 'invalid-gitfile' | 'unreadable';
 
 export interface WorktreeMatch {
   project: Project;
@@ -41,7 +41,12 @@ function errnoCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-async function readGitfileHead(file: string): Promise<string | null> {
+function isAbsent(error: unknown): boolean {
+  const code = errnoCode(error);
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+async function readBoundedHead(file: string): Promise<string | null> {
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     handle = await open(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
@@ -61,10 +66,13 @@ async function readGitfileHead(file: string): Promise<string | null> {
   }
 }
 
-function hasGitdirLine(text: string): boolean {
-  if (!text.startsWith(GITDIR_PREFIX)) return false;
-  const target = text.slice(GITDIR_PREFIX.length).replace(/[\r\n]+$/, '');
-  return target.length > 0 && !target.includes('\n') && !target.includes('\u0000');
+function singleLine(text: string): string | null {
+  const line = text.replace(/[\r\n]+$/, '');
+  return line.length > 0 && !line.includes('\n') && !line.includes('\u0000') ? line : null;
+}
+
+function gitdirTarget(text: string): string | null {
+  return text.startsWith(GITDIR_PREFIX) ? singleLine(text.slice(GITDIR_PREFIX.length)) : null;
 }
 
 async function hasEntry(file: string, kind: 'file' | 'directory'): Promise<boolean> {
@@ -76,12 +84,21 @@ async function hasEntry(file: string, kind: 'file' | 'directory'): Promise<boole
   }
 }
 
+async function commonDirOf(gitDir: string): Promise<string | null> {
+  const file = path.join(gitDir, 'commondir');
+  if (!(await hasEntry(file, 'file'))) return gitDir;
+  const text = await readBoundedHead(file);
+  const target = text === null ? null : singleLine(text);
+  return target === null ? null : path.resolve(gitDir, target);
+}
+
 async function looksLikeGitDir(gitDir: string): Promise<boolean> {
   if (!(await hasEntry(path.join(gitDir, 'HEAD'), 'file'))) return false;
-  if (await hasEntry(path.join(gitDir, 'commondir'), 'file')) return true;
+  const common = await commonDirOf(gitDir);
   return (
-    (await hasEntry(path.join(gitDir, 'objects'), 'directory')) &&
-    (await hasEntry(path.join(gitDir, 'refs'), 'directory'))
+    common !== null &&
+    (await hasEntry(path.join(common, 'objects'), 'directory')) &&
+    (await hasEntry(path.join(common, 'refs'), 'directory'))
   );
 }
 
@@ -90,14 +107,37 @@ export async function gitEntryKind(dir: string): Promise<GitEntryKind> {
   let info: Awaited<ReturnType<typeof lstat>>;
   try {
     info = await lstat(entry);
-    if (info.isSymbolicLink()) info = await stat(entry);
-  } catch {
-    return 'none';
+  } catch (error) {
+    return isAbsent(error) ? 'none' : 'unreadable';
+  }
+  if (info.isSymbolicLink()) {
+    try {
+      info = await stat(entry);
+    } catch {
+      return 'unreadable';
+    }
   }
   if (info.isDirectory()) return (await looksLikeGitDir(entry)) ? 'worktree' : 'none';
   if (!info.isFile()) return 'none';
-  const text = await readGitfileHead(entry);
-  return text !== null && hasGitdirLine(text) ? 'worktree' : 'invalid-gitfile';
+  const text = await readBoundedHead(entry);
+  return text !== null && gitdirTarget(text) !== null ? 'worktree' : 'invalid-gitfile';
+}
+
+export async function worktreeCommonDir(root: string): Promise<string | null> {
+  const entry = path.join(root, '.git');
+  try {
+    let gitDir = entry;
+    if ((await stat(entry)).isFile()) {
+      const text = await readBoundedHead(entry);
+      const target = text === null ? null : gitdirTarget(text);
+      if (target === null) return null;
+      gitDir = path.resolve(root, target);
+    }
+    const common = await commonDirOf(gitDir);
+    return common === null ? null : await realpath(common);
+  } catch {
+    return null;
+  }
 }
 
 export async function resolveWorktreeRoot(
@@ -127,6 +167,11 @@ export async function resolveWorktreeRoot(
     const kind = await gitEntryKind(dir);
     if (kind === 'invalid-gitfile') {
       return { error: `${oneLine(tildify(path.join(dir, '.git'), home))} is not a valid gitfile` };
+    }
+    if (kind === 'unreadable') {
+      return {
+        error: `${oneLine(tildify(path.join(dir, '.git'), home))} exists but cannot be read`,
+      };
     }
     if (kind === 'worktree') {
       try {
@@ -175,32 +220,50 @@ async function listMatch(
   return findWorktree(projects, root, platform);
 }
 
+async function pollForWorktree(
+  client: LookupClient,
+  root: string,
+  deps: LookupDeps,
+): Promise<WorktreeMatch | null> {
+  const deadline = deps.now().getTime() + OPEN_DISCOVERY_TIMEOUT_MS;
+  for (let poll = 0; poll < OPEN_DISCOVERY_MAX_POLLS; poll++) {
+    await deps.sleep(OPEN_DISCOVERY_POLL_MS);
+    const listed = await listMatch(client, root, deps.platform);
+    if (listed) return listed;
+    if (deps.now().getTime() >= deadline) break;
+  }
+  return null;
+}
+
 export async function locateWorktree(
   client: LookupClient,
   root: string,
   deps: LookupDeps,
-  options: { register: boolean },
+  commonDir: string | null = null,
 ): Promise<LocatedWorktree> {
   try {
-    const known = await listMatch(client, root, deps.platform);
+    const { projects } = await client.listProjects();
+    const known = findWorktree(projects, root, deps.platform);
     if (known) return { ...known, registered: false };
-    if (!options.register) {
+    const owner =
+      commonDir === null
+        ? undefined
+        : projects.find((entry) => samePath(entry.project.commonDir, commonDir, deps.platform));
+    if (owner && owner.project.scanRootId !== null) {
+      const listed = await pollForWorktree(client, root, deps);
+      if (listed) return { ...listed, registered: false };
       throw new CliError(
-        `${oneLine(root)} is not registered with the daemon; run \`octopus-diff open <path>\` ` +
-          'or `octopus-diff add <path>`',
+        `the daemon does not list ${oneLine(root)} yet; ${oneLine(owner.project.name)} came from ` +
+          'a folder scan, so open does not register it on its own. Try again in a moment, or run ' +
+          '`octopus-diff add <path>` to register it',
       );
     }
     const added = await client.addProject({ path: root });
     const registered = added.created;
     const direct = findWorktree([added.project], root, deps.platform);
     if (direct) return { ...direct, registered };
-    const deadline = deps.now().getTime() + OPEN_DISCOVERY_TIMEOUT_MS;
-    for (let poll = 0; poll < OPEN_DISCOVERY_MAX_POLLS; poll++) {
-      await deps.sleep(OPEN_DISCOVERY_POLL_MS);
-      const listed = await listMatch(client, root, deps.platform);
-      if (listed) return { ...listed, registered };
-      if (deps.now().getTime() >= deadline) break;
-    }
+    const listed = await pollForWorktree(client, root, deps);
+    if (listed) return { ...listed, registered };
     const name = oneLine(added.project.project.name);
     throw new CliError(
       `${registered ? `registered ${name}` : `${name} is already registered`} but the daemon ` +

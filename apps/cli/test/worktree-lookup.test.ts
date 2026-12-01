@@ -1,4 +1,4 @@
-import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   type AddProjectResponse,
@@ -20,6 +20,7 @@ import {
   OPEN_DISCOVERY_TIMEOUT_MS,
   resolveWorktreeRoot,
   samePath,
+  worktreeCommonDir,
 } from '../src/worktree-lookup.js';
 import { makeTempDirs, projectItem, type TempDirs } from './helpers.js';
 
@@ -117,7 +118,7 @@ describe('resolveWorktreeRoot', () => {
     expect(await rootOf(path.join(work, 'sub'))).toEqual({ root: work });
   });
 
-  it('follows a symlinked .git file and ignores a dangling .git symlink', async () => {
+  it('follows a symlinked .git file and stops at a dangling .git symlink', async () => {
     const outer = await makeRepo('outer');
     const gitfile = path.join(base, 'gitfile');
     await writeFile(gitfile, 'gitdir: /somewhere/.git/worktrees/a\n');
@@ -129,7 +130,24 @@ describe('resolveWorktreeRoot', () => {
     const dangling = path.join(outer, 'dangling');
     await mkdir(dangling);
     await symlink(path.join(base, 'nowhere'), path.join(dangling, '.git'));
-    expect(await rootOf(dangling)).toEqual({ root: outer });
+    expect(await gitEntryKind(dangling)).toBe('unreadable');
+    expect(await rootOf(dangling)).toEqual({
+      error: `${path.join(dangling, '.git')} exists but cannot be read`,
+    });
+  });
+
+  it('stops at a .git it is not allowed to read instead of climbing to a parent repository', async () => {
+    await makeRepo('outer');
+    const locked = path.join(base, 'outer', 'locked');
+    await makeGitDir(path.join(locked, 'inner', '.git'));
+    await chmod(locked, 0o000);
+    try {
+      const kind = await gitEntryKind(path.join(locked, 'inner'));
+      if (process.getuid?.() === 0) return;
+      expect(kind).toBe('unreadable');
+    } finally {
+      await chmod(locked, 0o755);
+    }
   });
 
   it('rejects a .git file without a usable gitdir line, as git does', async () => {
@@ -184,8 +202,15 @@ describe('resolveWorktreeRoot', () => {
     const common = path.join(outer, 'common');
     await mkdir(path.join(common, '.git'), { recursive: true });
     await writeFile(path.join(common, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-    await writeFile(path.join(common, '.git', 'commondir'), '../../outer/.git\n');
+    await writeFile(path.join(common, '.git', 'commondir'), '../../.git\n');
     expect(await rootOf(common)).toEqual({ root: common });
+
+    const staleCommon = path.join(outer, 'stale-common');
+    await mkdir(path.join(staleCommon, '.git'), { recursive: true });
+    await writeFile(path.join(staleCommon, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(path.join(staleCommon, '.git', 'commondir'), '../../gone/.git\n');
+    expect(await gitEntryKind(staleCommon)).toBe('none');
+    expect(await rootOf(staleCommon)).toEqual({ root: outer });
   });
 
   it('expands ~ against the given home', async () => {
@@ -215,6 +240,28 @@ describe('resolveWorktreeRoot', () => {
     expect(await rootOf('~/nope')).toEqual({ error: '~/nope: no such file or directory' });
     const missing = path.join(base, 'missing');
     expect(await rootOf(missing)).toEqual({ error: `${missing}: no such file or directory` });
+  });
+});
+
+describe('worktreeCommonDir', () => {
+  it('is the .git directory of a main worktree', async () => {
+    const repo = await makeRepo('repo');
+    expect(await worktreeCommonDir(repo)).toBe(path.join(repo, '.git'));
+  });
+
+  it('follows a linked worktree to the common dir through commondir', async () => {
+    const repo = await makeRepo('repo');
+    const admin = path.join(repo, '.git', 'worktrees', 'feature');
+    await mkdir(admin, { recursive: true });
+    await writeFile(path.join(admin, 'commondir'), '../..\n');
+    const linked = await makeLinked('gitdir: ../repo/.git/worktrees/feature\n', 'feature');
+    expect(await worktreeCommonDir(linked)).toBe(path.join(repo, '.git'));
+  });
+
+  it('is unknown when the gitdir cannot be followed', async () => {
+    const broken = await makeLinked('gitdir: ../nowhere\n', 'broken');
+    expect(await worktreeCommonDir(broken)).toBeNull();
+    expect(await worktreeCommonDir(path.join(base, 'absent'))).toBeNull();
   });
 });
 
@@ -333,7 +380,7 @@ describe('locateWorktree', () => {
 
   it('returns a listed worktree without registering it', async () => {
     const fake = fakeDaemon({ lists: () => [row] });
-    const found = await locateWorktree(fake.client, root, clock(), { register: true });
+    const found = await locateWorktree(fake.client, root, clock());
     expect(found.registered).toBe(false);
     expect(found.item.worktree.id).toBe('fedcba9876543210');
     expect(found.project.id).toBe(PROJECT_ID);
@@ -341,18 +388,10 @@ describe('locateWorktree', () => {
     expect(fake.gets).toBe(1);
   });
 
-  it('refuses to register when told not to', async () => {
-    const fake = fakeDaemon({ lists: () => [] });
-    await expect(locateWorktree(fake.client, root, clock(), { register: false })).rejects.toThrow(
-      /is not registered with the daemon; run `octopus-diff open <path>`/,
-    );
-    expect(fake.posts).toEqual([]);
-  });
-
   it('registers an unknown repository and matches the POST response', async () => {
     const fake = fakeDaemon({ lists: () => [], onAdd: () => ({ project: row, created: true }) });
     const deps = clock();
-    const found = await locateWorktree(fake.client, root, deps, { register: true });
+    const found = await locateWorktree(fake.client, root, deps);
     expect(found.registered).toBe(true);
     expect(found.item.worktree.id).toBe('fedcba9876543210');
     expect(fake.posts).toEqual([root]);
@@ -362,7 +401,7 @@ describe('locateWorktree', () => {
 
   it('reports registered only when the POST created the project', async () => {
     const fake = fakeDaemon({ lists: () => [], onAdd: () => ({ project: row, created: false }) });
-    const found = await locateWorktree(fake.client, root, clock(), { register: true });
+    const found = await locateWorktree(fake.client, root, clock());
     expect(found.registered).toBe(false);
     expect(found.item.worktree.id).toBe('fedcba9876543210');
     expect(fake.posts).toEqual([root]);
@@ -371,7 +410,7 @@ describe('locateWorktree', () => {
       lists: (call) => (call >= 2 ? [row] : []),
       onAdd: () => ({ project: withWorktrees(root, []), created: true }),
     });
-    const polled = await locateWorktree(fresh.client, root, clock(), { register: true });
+    const polled = await locateWorktree(fresh.client, root, clock());
     expect(polled.registered).toBe(true);
   });
 
@@ -386,7 +425,7 @@ describe('locateWorktree', () => {
       lists: () => [stale],
       onAdd: () => ({ project: live, created: true }),
     });
-    const found = await locateWorktree(fake.client, root, clock(), { register: true });
+    const found = await locateWorktree(fake.client, root, clock());
     expect(found.registered).toBe(true);
     expect(found.project.id).toBe('cccccccccccccccc');
     expect(found.item.worktree.missing).toBe(false);
@@ -400,7 +439,7 @@ describe('locateWorktree', () => {
       onAdd: () => ({ project: other, created: false }),
     });
     const deps = clock(OPEN_DISCOVERY_POLL_MS);
-    const found = await locateWorktree(fake.client, root, deps, { register: true });
+    const found = await locateWorktree(fake.client, root, deps);
     expect(found.registered).toBe(false);
     expect(fake.gets).toBe(3);
     expect(deps.slept).toEqual([OPEN_DISCOVERY_POLL_MS, OPEN_DISCOVERY_POLL_MS]);
@@ -413,7 +452,7 @@ describe('locateWorktree', () => {
       onAdd: () => ({ project: other, created: true }),
     });
     const deps = clock(2_000);
-    await expect(locateWorktree(fake.client, root, deps, { register: true })).rejects.toThrow(
+    await expect(locateWorktree(fake.client, root, deps)).rejects.toThrow(
       `registered elsewhere but the daemon does not list ${root} as a worktree`,
     );
     expect(deps.slept.length).toBe(Math.ceil(OPEN_DISCOVERY_TIMEOUT_MS / 2_000));
@@ -426,11 +465,52 @@ describe('locateWorktree', () => {
       onAdd: () => ({ project: withWorktrees(root, []), created: true }),
     });
     const deps = clock(0);
-    await expect(locateWorktree(fake.client, root, deps, { register: true })).rejects.toThrow(
-      CliError,
-    );
+    await expect(locateWorktree(fake.client, root, deps)).rejects.toThrow(CliError);
     expect(deps.slept.length).toBe(OPEN_DISCOVERY_MAX_POLLS);
     expect(fake.gets).toBe(1 + OPEN_DISCOVERY_MAX_POLLS);
+  });
+
+  it('waits for a new worktree of a scanned project instead of registering it', async () => {
+    const commonDir = path.join(root, '.git');
+    const linkedRoot = '/r/repo-feature';
+    const scanned = (rows: Array<{ id: string; path: string; isMain?: boolean }>) => {
+      const item = withWorktrees(root, rows);
+      return { ...item, project: { ...item.project, scanRootId: 'dddddddddddddddd' } };
+    };
+    const before = scanned([{ id: 'fedcba9876543210', path: root, isMain: true }]);
+    const after = scanned([
+      { id: 'fedcba9876543210', path: root, isMain: true },
+      { id: '6666666666666666', path: linkedRoot },
+    ]);
+    const fake = fakeDaemon({ lists: (call) => (call >= 3 ? [after] : [before]) });
+    const deps = clock(OPEN_DISCOVERY_POLL_MS);
+    const found = await locateWorktree(fake.client, linkedRoot, deps, commonDir);
+    expect(found.item.worktree.id).toBe('6666666666666666');
+    expect(found.registered).toBe(false);
+    expect(fake.posts).toEqual([]);
+
+    const never = fakeDaemon({ lists: () => [before] });
+    await expect(locateWorktree(never.client, linkedRoot, clock(2_000), commonDir)).rejects.toThrow(
+      /came from a folder scan, so open does not register it on its own/,
+    );
+    expect(never.posts).toEqual([]);
+  });
+
+  it('registers a new worktree of an explicitly added project at once', async () => {
+    const linkedRoot = '/r/repo-feature';
+    const listed = withWorktrees(root, [
+      { id: 'fedcba9876543210', path: root, isMain: true },
+      { id: '6666666666666666', path: linkedRoot },
+    ]);
+    const fake = fakeDaemon({
+      lists: () => [row],
+      onAdd: () => ({ project: listed, created: false }),
+    });
+    const deps = clock();
+    const found = await locateWorktree(fake.client, linkedRoot, deps, path.join(root, '.git'));
+    expect(found.item.worktree.id).toBe('6666666666666666');
+    expect(fake.posts).toEqual([linkedRoot]);
+    expect(deps.slept).toEqual([]);
   });
 
   it('turns API errors into one-line CLI errors', async () => {
@@ -440,9 +520,7 @@ describe('locateWorktree', () => {
         throw new ApiClientError('not_a_repository', 'no repo\nhere', 400);
       },
     });
-    const error = await locateWorktree(fake.client, root, clock(), { register: true }).catch(
-      (e: unknown) => e,
-    );
+    const error = await locateWorktree(fake.client, root, clock()).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CliError);
     expect((error as CliError).message).toBe('not a git repository');
 
@@ -451,9 +529,7 @@ describe('locateWorktree', () => {
         throw new ApiClientError('internal', 'boom\nsecond line', 500);
       },
     });
-    const second = await locateWorktree(failing.client, root, clock(), { register: true }).catch(
-      (e: unknown) => e,
-    );
+    const second = await locateWorktree(failing.client, root, clock()).catch((e: unknown) => e);
     expect(second).toBeInstanceOf(CliError);
     expect((second as CliError).message).toBe('boom\\u000asecond line');
   });
