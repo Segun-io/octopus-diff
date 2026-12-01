@@ -22,18 +22,18 @@ no PR yet. DECISIONS #631-#637.
   Exit codes: 0 opened or printed; 1 not inside a git worktree, path missing, invalid `.git` file, no daemon,
   unverified daemon, registration or discovery failure; 2 usage error.
 - **Worktree lookup** (`apps/cli/src/worktree-lookup.ts`): `resolveWorktreeRoot`, `gitEntryKind` (stops where git's
-  discovery stops: symlinked `.git` followed, a `.git` directory needs `HEAD` plus `commondir` or `objects/` and
-  `refs/` or the walk goes on, a `.git` file needs a valid `gitdir:` line within 4096 bytes or the walk fails), `samePath` (case-insensitive on win32 only),
-  `findWorktree` (present rows only), `locateWorktree` (GET, then POST only when needed, then a poll bounded by 5 s of
-  `deps.now()` and 20 polls). No `git` process.
+  discovery stops: symlinked `.git` followed, a `.git` directory needs `HEAD` and a common dir with `objects/` and
+  `refs/` or the walk goes on, a `.git` file needs a valid `gitdir:` line within 4096 bytes or the walk fails, a `.git`
+  that exists but cannot be read ends the walk), `worktreeCommonDir` (the realpath'd common git dir), `samePath` (case-insensitive on win32 only),
+  `findWorktree` (present rows only), `locateWorktree` (GET; for a new worktree of a scan-discovered project, a poll
+  and no POST; otherwise POST only when needed, then a poll bounded by 5 s of `deps.now()` and 20 polls). No `git` process.
 - **Links** (`apps/cli/src/urls.ts`): `OPEN_SCOPES` (`review`, `working`, `staged`, `unstaged`, `branch`; checked
   against the contracts' `ScopeKind`), `isOpenScope`, `worktreeUrlFor` (token-free; `branch` adds `working=1`),
   `withAuthFragment` (only ever passed to the opener).
 - **Arguments and help** (`apps/cli/src/args.ts`, `apps/cli/src/cli.ts`): `OpenFlags`, `parseOpen` (help first, then
   at most one non-empty path, then `--scope`; `commit` gets an explanation), the usage row and `help open`.
-- **`openOrWarn`** moved unchanged from `serve.ts` to `apps/cli/src/commands/open-or-warn.ts`.
 - **`CliDeps.sleep`** (default `node:timers/promises` `setTimeout`; the test deps resolve at once).
-- **Tests**: `test/urls.test.ts` (9), `test/worktree-lookup.test.ts` (28), `test/open.test.ts` (29 with the
+- **Tests**: `test/urls.test.ts` (9), `test/worktree-lookup.test.ts` (33), `test/open.test.ts` (30 with the
   `it.each` rows), `open` cases in `test/args.test.ts`, one real-daemon case in `test/integration.test.ts`, and
   `test/readme.test.ts` now also checks every `help open` option and every scope against the README. Every `open`
   test asserts the fake token is absent from stdout and stderr, including one where the opener throws an error that
@@ -64,6 +64,18 @@ Review fixes (the verifiers' findings on the commits above):
   exit-1 causes, and the README no longer calls the launcher file short-lived for one-shot commands (`open`,
   `status --open` exit before its one-minute timer; the next open removes it).
 
+Code review fixes (a high-effort review of the whole branch):
+
+- `04c0b6a fix(cli): harden the worktree lookup of open`: a new linked worktree of a project that came from a scan
+  root is waited for (poll of `GET /api/projects`) and never POSTed, since the POST would set `scanRootId = null`
+  and detach the project from its scan root without a word; a `.git` that exists but cannot be read (dangling
+  symlink, `EACCES`, `ELOOP`) ends the walk with exit 1 instead of climbing to a parent repository; a `.git`
+  directory's `commondir` must point to a directory with `objects/` and `refs/`; the unused `register: false`
+  option is gone (DECISIONS #634, #635, README).
+- `f290e4f refactor(cli): keep openOrWarn in serve`: `open` never used the shared module, so the move is undone.
+- `c47219e fix(cli): validate open --scope with the contracts schema`: `--scope` goes through `ScopeKindSchema`
+  (AGENTS.md: validate inputs with the contracts' zod schemas), then is narrowed to the five kinds (#636).
+
 ## Verification
 
 macOS (Darwin 24.6.0), Node 26, pnpm 12.16.1. All commands from the worktree root.
@@ -84,6 +96,8 @@ macOS (Darwin 24.6.0), Node 26, pnpm 12.16.1. All commands from the worktree roo
 | Review fixes, each commit | `pnpm --filter octopus-diff lint` / `typecheck` / `test` | pass (52 files) / pass / 17 files; 274 passed (fix 1), then 277 passed (fix 2 and the docs commit), 0 skipped. The new tests failed before each fix (4 for fix 1, 5 for fix 2) |
 | After the review fixes | `pnpm --filter octopus-diff build`, then `vitest run test/integration.test.ts` | build pass; 4 passed (real daemon `open --print` from a subdirectory and a linked worktree, and the built-bin cases against the rebuilt `dist/`) |
 | After the review fixes | `pnpm lint` (whole repo + `credits:check`) | exit 0; 692 files, no fixes; "credits: up to date (156 shipped packages, 19 dev tools)"; the same 4 warnings and 1 info outside this PR |
+| After the code review fixes | `pnpm --filter octopus-diff lint` / `typecheck` / `build` / `test` | pass (51 files) / pass / pass / 17 files, **283 passed**, 0 skipped (the built-bin integration cases included). The new scan-project tests fail on the code before the fix (it POSTs) |
+| After the code review fixes | `pnpm --filter @octopus-diff/desktop typecheck`, `pnpm lint` | pass; exit 0, 691 files, "credits: up to date (156 shipped packages, 19 dev tools)" |
 
 So `pnpm check` is not green on this machine in one run: the failing tests are timing-bound git-core and fixtures
 tests that pass when their package runs alone, and no file they test changed here. It must be green (or the

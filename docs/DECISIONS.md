@@ -6517,8 +6517,8 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
      that branch (`apps/cli/src/commands/serve.ts`). The desktop supervisor relies on that attach path
      (`serve --ready-fd 3 --exit-with-stdin --no-open`, `apps/desktop/src/backend.ts`), so overloading `serve` would
      change behaviour another stream depends on. `open` reuses what `add` already uses: `connectToDaemon` and the
-     API client's `listProjects`/`addProject`. The private `openOrWarn` moved out of `serve.ts` into
-     `commands/open-or-warn.ts` unchanged; `serve` imports it from there.
+     API client's `listProjects`/`addProject`. `openOrWarn` stays private to `serve.ts`: `open` does not use it
+     (#636), so the review of #115 undid an earlier move of it into a shared module.
 632. **No daemon: exit 1 with `add`'s hint, no auto-start (question 2; extends WS5 #9).** `open` calls
      `connectToDaemon` unchanged, so a network error gives the same "no octopus-diff daemon is running at <url>.
      Start one with `octopus-diff serve`" and an unverified daemon is refused the same way. The CLI has no
@@ -6539,7 +6539,13 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
      It has one side effect: on a project the daemon already knows from a scan root it sets `scanRootId = null` and
      clears that project's scan exclusions (`apps/daemon/src/core.ts:864-871`, `:889`), so the project becomes
      explicit. To keep that from happening on every `open`, the CLI first reads `GET /api/projects` and POSTs only
-     when no **non-missing** row has the worktree's path (#635). A `registered: <name> <path>` line goes to stderr
+     when no **non-missing** row has the worktree's path (#635). The main use case is the risky one: an agent runs
+     `git worktree add` and then `open`, before the daemon's watcher has relisted the project. So when the
+     worktree's common git dir (read from its `.git` file and the admin dir's `commondir`, realpath'd, compared with
+     `Project.commonDir`) belongs to a project that came from a scan root, `open` does not POST: it polls
+     `GET /api/projects` with the bounds of #637 and, if the worktree never shows up, exits 1 saying that the project
+     came from a folder scan and that `octopus-diff add <path>` registers it on its own. A project added explicitly
+     is POSTed at once, since the POST only re-resolves its worktrees. A `registered: <name> <path>` line goes to stderr
      only when the POST answers `created: true` (a new linked worktree of a project the daemon already knows gets
      `created: false` and no line), never stdout, so `--print`'s stdout stays exactly the link. The README says that `--print` may still write to
      the registry. Whether the MCP server's tools may register is decided with question 4 in PR 2 (#115, part 2).
@@ -6548,15 +6554,18 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
        which on macOS also fixes case and `/tmp` → `/private/tmp`, like git-core's `realpathOrSelf`), starts from the
        parent directory when given a file, and walks up to the first directory whose `.git` is usable, stopping
        where git's discovery (`setup.c`) stops: `lstat`, then `stat` when `.git` is a symlink; a directory counts only
-       when it has a `HEAD` file and either a `commondir` file or `objects/` and `refs/` directories (git's
-       `is_git_directory`), and otherwise the walk goes on, like git's; a regular file (opened `O_NONBLOCK` and checked
+       when it has a `HEAD` file and its common dir (the target of a `commondir` file, read with the same bound,
+       or the directory itself) has `objects/` and `refs/` directories (git's `is_git_directory`), and otherwise the
+       walk goes on, like git's; a regular file (opened `O_NONBLOCK` and checked
        again on the handle, at most 4096 bytes) must start with `gitdir: ` and have a non-empty single-line target
        without NUL, and any other regular `.git` file (larger, unreadable, or without that line) ends the walk with
        "<dir>/.git is not a valid gitfile", exit 1, where git fails with `invalid gitfile format`. An earlier draft
        mirrored git-core's `dotGitTarget` (`packages/git-core/src/context.ts:656-672`), which accepts any `.git`
        directory and skips a bad `.git` file; the review of #115 found that this made `open` POST, and so register, an
-       enclosing repository the user did not point at. A missing or non-regular `.git` (dangling symlink, FIFO) is
-       skipped, as in git. A submodule's `.git` file is accepted, since the daemon registers a submodule as its own
+       enclosing repository the user did not point at. A missing `.git` (`ENOENT`, `ENOTDIR`) or a non-regular one
+       (FIFO, device) is skipped, as in git. A `.git` that exists but cannot be read (a dangling symlink, `EACCES`,
+       `ELOOP`) ends the walk with "<dir>/.git exists but cannot be read", exit 1: git would go on to the parent, and
+       for `open` that can mean registering an unrelated repository such as a dotfiles repo in the home directory. A submodule's `.git` file is accepted, since the daemon registers a submodule as its own
        repository. The root found is passed through `realpath` again. No `git` process runs.
      - **What the daemon stores.** A *present* worktree's `path` is `fs.promises.realpath` of git's `worktree list`
        record (`packages/git-core/src/discovery.ts:118-120`); a *missing* one keeps git's raw record. (The daemon's
@@ -6575,7 +6584,8 @@ Numbers: #233-#239 (after #229-#232; other open branches may use these numbers).
 636. **Token handling and the link's shape.** The link is `<daemon url>/?worktree=<id>&scope=<kind>`, the
      query #459 already reads (built with `URLSearchParams`; `branch` adds `working=1`, the picker's "All on
      branch"). `review` is the default; `commit` is a usage error (exit 2), since the web drops a commit scope without a
-     sha. The token is added as `#token=` only for the launcher (`withAuthFragment`), which receives it through the
+     sha. `--scope` is parsed with the contracts' `ScopeKindSchema`, then narrowed to the five kinds above. The
+     token is added as `#token=` only for the launcher (`withAuthFragment`), which receives it through the
      0600 launcher file of WS5 #12, never argv. `--print` and the `opening … at <url>` line use the token-free form.
      `open` does not use `openOrWarn`: the opener's own error can contain the full URL (`refusing to open a
      non-http(s) URL: <url>`), so `open` catches it and prints only ``warning: could not open a browser; open <link>

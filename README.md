@@ -237,11 +237,15 @@ octopus-diff open --print           # print the link instead of opening a browse
 - **Finding the worktree.** `path` (default `.`) may be any file or directory inside a worktree. The
   CLI walks up to the nearest `.git`, as git does: a git directory (an empty or broken `.git`
   directory is skipped), or the `gitdir:` file of a linked worktree or a submodule (a `.git` file
-  without a valid `gitdir:` line is an error, exit 1). It takes the real path, and looks that path up in the daemon's project list. It never runs
+  without a valid `gitdir:` line, or a `.git` that exists but cannot be read, such as a dangling
+  symlink, is an error, exit 1). It takes the real path, and looks that path up in the daemon's project list. It never runs
   `git`. A bare repository, or a path outside any repository, is not a worktree.
 - **Unknown repositories are registered first**, exactly like `octopus-diff add`, and then opened; a
   `registered: <name> <path>` line goes to stderr. A new linked worktree of a repository the daemon
-  already knows is looked up the same way, without that line. This happens with `--print` too: `--print` opens
+  already knows is looked up the same way, without that line. The exception is a repository the
+  daemon found under a scan root: `open` waits a few seconds for the daemon to list the new worktree
+  instead of registering it (registering would detach the repository from its scan root), and
+  exits 1 if it never shows up; `octopus-diff add <path>` registers it on its own. This happens with `--print` too: `--print` opens
   nothing, but it may still add the repository to the daemon's list. A worktree the daemon already
   lists (also one in a repository found under a scan root) is opened as it is, without registering
   anything.
