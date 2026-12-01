@@ -3,6 +3,7 @@ import { parseCommandLine } from './args.js';
 import { runAdd } from './commands/add.js';
 import { runConfig } from './commands/config.js';
 import { type DoctorHooks, runDoctor } from './commands/doctor.js';
+import { runOpen } from './commands/open.js';
 import { runServe, type ServeHooks } from './commands/serve.js';
 import { runStatus } from './commands/status.js';
 import { runToken } from './commands/token.js';
@@ -24,6 +25,7 @@ A read-only, diff-first git UI for many repositories and worktrees at once.
 Commands:
   serve [path…]     Start the daemon and print the URL to open (the default command)
   add <path…>       Register repositories with the running daemon (--scan <dir> for scan roots)
+  open [path]       Open a worktree's review in the browser (--print: print the link)
   status            Show whether a daemon is running and the URL to open it
   doctor            Check git, Node, inotify limits, WSL, paths, port and web assets
   config            Show the config file location and contents (--schema for its JSON Schema)
@@ -82,6 +84,32 @@ Options:
       --url <url>     Daemon URL (default: the running daemon, else http://${DEFAULT_HOST}:${DEFAULT_PORT})
   -p, --port <n>      Daemon port
       --host <addr>   Daemon host
+
+${GLOBAL_HELP}
+`,
+  open: `Usage: ${APP_NAME} open [path] [--scope <kind>] [--print] [options]
+
+Opens the review of the worktree that holds path (default: the current directory) in the
+browser. The worktree root is found by walking up to the nearest .git (a directory, or the
+gitdir file of a linked worktree); git is not run. A repository the daemon does not know yet is
+registered first, like \`${APP_NAME} add\`. Needs \`${APP_NAME} serve\` running; the daemon is
+found through the state directory, --url, or --host/--port.
+
+Options:
+      --scope <kind>  review | working | staged | unstaged | branch (default review; branch
+                      means "All on branch")
+      --print         Print the link instead of opening a browser (also registers the
+                      repository when needed)
+      --url <url>     Daemon URL (default: the running daemon, else http://${DEFAULT_HOST}:${DEFAULT_PORT})
+  -p, --port <n>      Daemon port
+      --host <addr>   Daemon host
+
+The printed link has no token: it works in a browser that already opened this daemon's #token=
+URL at the same address; otherwise run \`${APP_NAME} status --open\` once first. Without --print
+the token reaches the browser through a private launcher file, never on a command line.
+
+Exit codes: 0 opened or printed, 1 not inside a git worktree, no daemon or registration failed,
+2 bad options.
 
 ${GLOBAL_HELP}
 `,
@@ -176,6 +204,8 @@ export async function run(
         return await runServe(parsed.flags, deps, version, hooks.serve);
       case 'add':
         return await runAdd(parsed.flags, deps);
+      case 'open':
+        return await runOpen(parsed.flags, deps);
       case 'status':
         return await runStatus(parsed.flags, deps);
       case 'doctor':
