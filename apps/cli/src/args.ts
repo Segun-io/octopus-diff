@@ -1,7 +1,8 @@
 import { type ParseArgsOptionsConfig, parseArgs } from 'node:util';
-import { SCAN_DEPTH_MAX, ServeReadyNonceSchema } from '@octopus-diff/contracts';
+import { SCAN_DEPTH_MAX, ScopeKindSchema, ServeReadyNonceSchema } from '@octopus-diff/contracts';
 import { LogLevelSchema } from './config.js';
 import { UsageError } from './errors.js';
+import { isOpenScope, OPEN_SCOPES, type OpenScope } from './urls.js';
 
 export type LogLevelName = 'debug' | 'info' | 'warn' | 'error' | 'silent';
 
@@ -67,17 +68,34 @@ export interface TokenFlags extends GlobalFlags {
   rotate?: boolean;
 }
 
+export interface OpenFlags extends GlobalFlags, AddressFlags {
+  url?: string;
+  path?: string;
+  scope: OpenScope;
+  print?: boolean;
+}
+
 export type ParsedCommand =
   | { command: 'help'; topic?: string }
   | { command: 'version' }
   | { command: 'serve'; flags: ServeFlags }
   | { command: 'add'; flags: AddFlags }
+  | { command: 'open'; flags: OpenFlags }
   | { command: 'status'; flags: StatusFlags }
   | { command: 'doctor'; flags: DoctorFlags }
   | { command: 'config'; flags: ConfigFlags }
   | { command: 'token'; flags: TokenFlags };
 
-export const COMMANDS = ['serve', 'add', 'status', 'doctor', 'config', 'token', 'help'] as const;
+export const COMMANDS = [
+  'serve',
+  'add',
+  'open',
+  'status',
+  'doctor',
+  'config',
+  'token',
+  'help',
+] as const;
 
 const GLOBAL_OPTIONS = {
   config: { type: 'string', short: 'c' },
@@ -290,6 +308,44 @@ function parseAdd(args: readonly string[]): ParsedCommand {
   return { command: 'add', flags };
 }
 
+function openScope(values: Values): OpenScope {
+  const raw = str(values, 'scope');
+  if (raw === undefined) return 'review';
+  const kind = ScopeKindSchema.safeParse(raw);
+  if (kind.success && isOpenScope(kind.data)) return kind.data;
+  const note = raw === 'commit' ? ' (commit needs a commit: open the worktree and pick it)' : '';
+  throw new UsageError(`--scope must be one of ${OPEN_SCOPES.join(', ')}, got "${raw}"${note}`);
+}
+
+function parseOpen(args: readonly string[]): ParsedCommand {
+  const { values, positionals } = parse(
+    'open',
+    args,
+    {
+      ...GLOBAL_OPTIONS,
+      ...ADDRESS_OPTIONS,
+      url: { type: 'string' },
+      scope: { type: 'string' },
+      print: { type: 'boolean' },
+    },
+    true,
+  );
+  if (values.help) return { command: 'help', topic: 'open' };
+  if (positionals.length > 1) throw new UsageError('open: expected at most one path');
+  if (positionals[0]?.trim() === '') throw new UsageError('open: the path must not be empty');
+  return {
+    command: 'open',
+    flags: defined({
+      ...globalFlags(values),
+      ...addressFlags(values),
+      url: nonEmpty(values, 'url'),
+      path: positionals[0],
+      scope: openScope(values),
+      print: bool(values, 'print'),
+    }),
+  };
+}
+
 function parseStatus(args: readonly string[]): ParsedCommand {
   const { values } = parse(
     'status',
@@ -388,6 +444,8 @@ export function parseCommandLine(argv: readonly string[]): ParsedCommand {
       return parseServe(rest);
     case 'add':
       return parseAdd(rest);
+    case 'open':
+      return parseOpen(rest);
     case 'status':
       return parseStatus(rest);
     case 'doctor':

@@ -4,11 +4,12 @@
  * daemon is merged they run automatically. Nothing here opens a browser, binds a non-loopback
  * address or touches the real ~/.config / ~/.local/state.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ProjectsResponse } from '@octopus-diff/contracts';
 import { startDaemon } from '@octopus-diff/daemon';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { run } from '../src/cli.js';
@@ -81,6 +82,111 @@ describe('serve with the real daemon', () => {
     expect(out.text).toMatch(/Open: {3}http:\/\/127\.0\.0\.1:\d+\/#token=\S+/);
     const token = await stat(path.join(dirs.stateDir, 'token'));
     expect(token.mode & 0o777).toBe(0o600);
+  });
+});
+
+async function isolatedGit(root: string) {
+  const gitconfig = path.join(root, 'gitconfig');
+  await writeFile(
+    gitconfig,
+    [
+      '[user]',
+      '\tname = Fixture',
+      '\temail = fixture@example.com',
+      '[init]',
+      '\tdefaultBranch = main',
+      '[commit]',
+      '\tgpgsign = false',
+      '[core]',
+      '\tautocrlf = false',
+      '',
+    ].join('\n'),
+  );
+  const env: Record<string, string> = {
+    GIT_CONFIG_GLOBAL: gitconfig,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+    GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+  };
+  const baseEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !key.startsWith('GIT_')) baseEnv[key] = value;
+  }
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, env: { ...baseEnv, ...env }, encoding: 'utf8' });
+  return { env, git };
+}
+
+describe('open with the real daemon', () => {
+  it('prints links whose worktree ids match the daemon, from a subdirectory and a linked worktree', async (ctx) => {
+    if (await daemonIsPlaceholder(dirs)) ctx.skip();
+    const { env, git } = await isolatedGit(dirs.root);
+    const repo = path.join(dirs.cwd, 'repo');
+    const linked = path.join(dirs.cwd, 'feature');
+    git(dirs.cwd, 'init', '-q', 'repo');
+    await mkdir(path.join(repo, 'src'));
+    await writeFile(path.join(repo, 'src', 'a.txt'), 'a\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'initial');
+    git(repo, 'worktree', 'add', '-q', '-b', 'feature', linked);
+
+    const stateDir = path.join(dirs.root, 'state');
+    const configDir = path.join(dirs.root, 'config');
+    const handle = await startDaemon({
+      host: '127.0.0.1',
+      port: 0,
+      stateDir,
+      configDir,
+      webRoot: null,
+      watch: { enabled: false },
+      logLevel: 'silent',
+      git: { env },
+    });
+    try {
+      const openPrint = async (cwd: string, target?: string) => {
+        const out = new Capture();
+        const err = new Capture();
+        const deps = {
+          ...defaultDeps(),
+          env: { HOME: dirs.home },
+          cwd,
+          stdout: out,
+          stderr: err,
+          openUrl: async () => {
+            throw new Error('tests must not open a browser');
+          },
+        };
+        const argv = ['open', '--print', '--url', handle.url, '--state-dir', stateDir];
+        const code = await run(target === undefined ? argv : [...argv, target], deps);
+        return { code, out: out.text, err: err.text };
+      };
+
+      const fromSub = await openPrint(path.join(repo, 'src'));
+      expect(fromSub.err).toContain('registered: repo');
+      expect(fromSub.code).toBe(0);
+      const fromLinked = await openPrint(dirs.cwd, 'feature');
+      expect(fromLinked.err).toBe('');
+      expect(fromLinked.code).toBe(0);
+
+      const response = await fetch(`${handle.url}/api/projects`, {
+        headers: { authorization: `Bearer ${handle.token}` },
+      });
+      const { projects } = (await response.json()) as ProjectsResponse;
+      const rows = projects.flatMap((p) => p.worktrees.map((w) => w.worktree));
+      const idOf = async (p: string) => {
+        const real = await realpath(p);
+        const row = rows.find((w) => w.path === real);
+        expect(row, `no daemon row for ${real}`).toBeDefined();
+        return row?.id;
+      };
+      expect(fromSub.out).toBe(`${handle.url}/?worktree=${await idOf(repo)}&scope=review\n`);
+      expect(fromLinked.out).toBe(`${handle.url}/?worktree=${await idOf(linked)}&scope=review\n`);
+      for (const text of [fromSub.out, fromSub.err, fromLinked.out, fromLinked.err]) {
+        expect(text).not.toContain(handle.token);
+      }
+    } finally {
+      await handle.close();
+    }
   });
 });
 

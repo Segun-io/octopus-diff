@@ -13,6 +13,7 @@ import {
   type ScanRoot,
   type StartDaemon,
   type StartDaemonOptions,
+  type WorktreeListItem,
 } from '@octopus-diff/contracts';
 import type { CliDeps } from '../src/deps.js';
 
@@ -184,6 +185,72 @@ export function projectItem(mainPath: string, name = path.basename(mainPath)): P
   };
 }
 
+export interface WorktreeItemOptions {
+  id: string;
+  projectId?: string;
+  branch?: string | null;
+  isMain?: boolean;
+  missing?: boolean;
+}
+
+export function worktreeItem(worktreePath: string, options: WorktreeItemOptions): WorktreeListItem {
+  const branch = options.branch === undefined ? 'main' : options.branch;
+  const missing = options.missing ?? false;
+  return {
+    worktree: {
+      id: options.id,
+      projectId: options.projectId ?? '0123456789abcdef',
+      path: worktreePath,
+      branch,
+      headSha: 'a'.repeat(40),
+      detached: branch === null,
+      isMain: options.isMain ?? false,
+      bare: false,
+      locked: false,
+      prunable: missing,
+      missing,
+    },
+    summary: null,
+    error: null,
+  };
+}
+
+export function projectWith(
+  mainPath: string,
+  worktrees: readonly WorktreeListItem[],
+  name = path.basename(mainPath),
+): ProjectListItem {
+  return { project: projectItem(mainPath, name).project, worktrees: [...worktrees] };
+}
+
+export interface FakeDaemonRoutesOptions {
+  holds?: string | null;
+  token?: string;
+  projects?: () => ProjectListItem[];
+  onAdd?: (path: string) => { status?: number; body: unknown };
+}
+
+export function fakeDaemonRoutes(base: string, options: FakeDaemonRoutesOptions = {}): Route {
+  const token = options.token ?? 'secret-token';
+  const holds = options.holds === undefined ? token : options.holds;
+  const projects = options.projects ?? (() => []);
+  const onAdd =
+    options.onAdd ?? ((p: string) => ({ body: { project: projectItem(p), created: true } }));
+  return (req) => {
+    if (isHealth(req.url, base)) return { body: healthFor(req.url, holds) };
+    if (req.authorization !== `Bearer ${token}`) {
+      return { status: 401, body: { error: { code: 'unauthorized', message: 'bad token' } } };
+    }
+    if (req.method === 'GET' && req.url === `${base}/api/projects`) {
+      return { body: { projects: projects() } };
+    }
+    if (req.method === 'POST' && req.url === `${base}/api/projects`) {
+      return onAdd((req.body as { path: string }).path);
+    }
+    return undefined;
+  };
+}
+
 export function scanRootBody(p: string, depth: number): ScanRoot {
   return {
     id: '00112233aabbccdd',
@@ -272,6 +339,7 @@ export function makeDeps(dirs: TempDirs, overrides: Partial<CliDeps> = {}): Test
     probePort: async () => 'free',
     networkInterfaces: () => ({}),
     now: () => new Date('2026-11-08T12:00:00.000Z'),
+    sleep: async () => {},
     shutdownTimeoutMs: 1_000,
     probeGitHelper: async () => ({
       state: 'on',

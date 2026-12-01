@@ -147,6 +147,18 @@ describe('parseCommandLine', () => {
     [['add', 'x', '--depth', '2'], /--depth only applies to --scan/],
     [['status', 'extra'], /status: Unexpected argument/],
     [['frobnicate'], /unknown command "frobnicate"/],
+    [['frobnicate'], /commands: serve, add, open, status, doctor, config, token, help\)/],
+    [['open', 'a', 'b'], /open: expected at most one path/],
+    [['open', ''], /open: the path must not be empty/],
+    [
+      ['open', '--scope', 'bogus'],
+      /--scope must be one of review, working, staged, unstaged, branch, got "bogus"/,
+    ],
+    [['open', '--scope', 'commit'], /got "commit" \(commit needs a commit/],
+    [['open', '--scope', ''], /--scope must be one of/],
+    [['open', '--scope'], /open: Option '--scope <value>' argument missing/],
+    [['open', '--url', ' '], /--url must not be empty/],
+    [['open', '--bogus'], /open: Unknown option '--bogus'/],
   ])('rejects %j', (argv, message) => {
     expect(() => parseCommandLine(argv)).toThrow(UsageError);
     expect(() => parseCommandLine(argv)).toThrow(message);
@@ -173,6 +185,57 @@ describe('parseCommandLine', () => {
       command: 'add',
       flags: { paths: [], scan: ['dir'] },
     });
+  });
+
+  it('parses open with its defaults, a path, every scope and the address flags', () => {
+    expect(parseCommandLine(['open'])).toEqual({ command: 'open', flags: { scope: 'review' } });
+    expect(
+      parseCommandLine([
+        'open',
+        '../wt',
+        '--scope',
+        'branch',
+        '--print',
+        '--url',
+        'http://127.0.0.1:1',
+        '-p',
+        '9000',
+        '--host',
+        'localhost',
+        '--state-dir',
+        '/tmp/s',
+      ]),
+    ).toEqual({
+      command: 'open',
+      flags: {
+        path: '../wt',
+        scope: 'branch',
+        print: true,
+        url: 'http://127.0.0.1:1',
+        port: 9000,
+        host: 'localhost',
+        stateDir: '/tmp/s',
+      },
+    });
+    for (const scope of ['review', 'working', 'staged', 'unstaged', 'branch']) {
+      expect(parseCommandLine(['open', `--scope=${scope}`])).toEqual({
+        command: 'open',
+        flags: { scope },
+      });
+    }
+    expect(parseCommandLine(['open', '--no-print'])).toEqual({
+      command: 'open',
+      flags: { scope: 'review', print: false },
+    });
+  });
+
+  it('returns open help before validating the scope or the paths', () => {
+    expect(parseCommandLine(['open', '--scope', 'commit', '--help'])).toEqual({
+      command: 'help',
+      topic: 'open',
+    });
+    expect(parseCommandLine(['open', 'a', 'b', '-h'])).toEqual({ command: 'help', topic: 'open' });
+    expect(parseCommandLine(['help', 'open'])).toEqual({ command: 'help', topic: 'open' });
   });
 
   it('parses doctor, status and config', () => {
